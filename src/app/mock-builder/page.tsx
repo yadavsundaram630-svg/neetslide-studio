@@ -223,9 +223,9 @@ export default function MockBuilderPage() {
         ) : (
           <div className="grid gap-6 lg:grid-cols-5">
             {/* Left: Select Quizzes */}
-            <section className="space-y-3 lg:col-span-3">
-              <div className="flex items-center justify-between">
-                <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-ink-muted">
+            <section className="min-w-0 space-y-3 lg:col-span-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="min-w-0 truncate font-display text-sm font-semibold uppercase tracking-wider text-ink-muted">
                   1. Select Source Decks ({selectedIds.size}/{bundles.length})
                 </h2>
                 <button
@@ -237,7 +237,7 @@ export default function MockBuilderPage() {
                         : new Set(bundles.map((b) => b.meta.id)),
                     )
                   }
-                  className="text-xs font-medium text-accent hover:underline"
+                  className="shrink-0 text-xs font-medium text-accent hover:underline"
                 >
                   {selectedIds.size === bundles.length ? 'Clear all' : 'Select all'}
                 </button>
@@ -251,29 +251,29 @@ export default function MockBuilderPage() {
                       key={b.meta.id}
                       type="button"
                       onClick={() => toggleQuiz(b.meta.id)}
-                      className={`flex w-full items-center justify-between gap-3 rounded-xl border p-3.5 text-left transition ${
+                      className={`flex w-full min-w-0 items-center justify-between gap-2.5 overflow-hidden rounded-xl border p-3.5 text-left transition ${
                         checked
                           ? 'border-accent bg-accent-soft/40'
                           : 'border-line bg-surface hover:bg-subtle'
                       }`}
                     >
-                      <div className="flex min-w-0 items-center gap-3">
+                      <div className="flex min-w-0 flex-1 items-center gap-2.5">
                         {checked ? (
                           <CheckSquare className="h-4 w-4 shrink-0 text-accent" />
                         ) : (
                           <Square className="h-4 w-4 shrink-0 text-ink-muted" />
                         )}
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <p className="truncate font-display text-sm font-semibold text-ink">
                             {b.meta.title}
                           </p>
-                          <p className="text-xs text-ink-secondary">
+                          <p className="truncate text-xs text-ink-secondary">
                             {b.meta.subject} · {b.questions.length} Qs
                           </p>
                         </div>
                       </div>
                       <span className="shrink-0 rounded border border-line bg-canvas px-2 py-0.5 font-mono text-[11px] font-semibold text-ink-secondary">
-                        {b.meta.stats.attempted}/{b.questions.length} solved
+                        {b.meta.stats.attempted}/{b.questions.length}
                       </span>
                     </button>
                   );
@@ -303,7 +303,7 @@ export default function MockBuilderPage() {
             </section>
 
             {/* Right: Configuration */}
-            <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 lg:col-span-2">
+            <section className="min-w-0 space-y-4 rounded-2xl border border-line bg-surface p-4 sm:p-5 lg:col-span-2">
               <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-ink-muted">
                 2. Configure Mock
               </h2>
