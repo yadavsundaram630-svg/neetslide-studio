@@ -1,4 +1,5 @@
 let audioCtx: AudioContext | null = null;
+let unlocked = false;
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -9,14 +10,36 @@ function getAudioContext(): AudioContext | null {
     if (!AudioContextClass) return null;
     audioCtx = new AudioContextClass();
   }
-  if (audioCtx.state === 'suspended') {
-    audioCtx.resume().catch(() => {});
-  }
   return audioCtx;
+}
+
+/**
+ * Unlocks / resumes Web AudioContext strictly inside a user click/tap gesture.
+ * Never call on page load (mobile Safari/Chrome blocks autoplay).
+ */
+export function unlockAudioContext(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    ctx.resume().catch(() => {});
+  }
+  if (!unlocked) {
+    unlocked = true;
+    try {
+      const buffer = ctx.createBuffer(1, 1, 22050);
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+      source.start(0);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 /** Crisp two-note emerald success chime for +4 correct answers */
 export function playCorrectSound(): void {
+  unlockAudioContext();
   const ctx = getAudioContext();
   if (!ctx) return;
 
@@ -40,8 +63,9 @@ export function playCorrectSound(): void {
   });
 }
 
-/** Soft, low two-tone thud for -1 wrong answers */
+/** Soft, low tone for -1 wrong answers */
 export function playWrongSound(): void {
+  unlockAudioContext();
   const ctx = getAudioContext();
   if (!ctx) return;
 

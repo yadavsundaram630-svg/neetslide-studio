@@ -23,10 +23,14 @@ import {
   Target,
   ClipboardList,
   BookOpen,
+  FileDown,
+  ScrollText,
+  Layers3,
 } from 'lucide-react';
 import { useApp } from '@/components/AppProvider';
 import { TopNav } from '@/components/TopNav';
 import { ConfirmModal } from '@/components/ConfirmModal';
+import { downloadOfflineHtmlQuiz } from '@/lib/export-html';
 import {
   computeDailyStreak,
   computeGlobalStats,
@@ -62,6 +66,7 @@ export default function DashboardPage() {
   const {
     user,
     authLoading,
+    authErrorCode,
     firebaseReady,
     signInGoogle,
     enterLocalMode,
@@ -229,6 +234,23 @@ export default function DashboardPage() {
             </div>
 
             <div className="space-y-3">
+              {authErrorCode === 'auth/unauthorized-domain' ? (
+                <div className="rounded-lg border border-pyq-border bg-pyq-bg p-3 text-left text-xs leading-relaxed text-pyq-text">
+                  <p className="font-semibold">Domain not authorized for Google Sign-In</p>
+                  <p className="mt-1">
+                    Add{' '}
+                    <code className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] font-bold text-ink">
+                      {typeof window !== 'undefined' ? window.location.hostname : 'this-domain'}
+                    </code>{' '}
+                    inside{' '}
+                    <strong>
+                      Firebase Console → Authentication → Settings → Authorized Domains
+                    </strong>
+                    , then click Sign in again.
+                  </p>
+                </div>
+              ) : null}
+
               {firebaseReady ? (
                 <button
                   type="button"
@@ -743,6 +765,39 @@ export default function DashboardPage() {
                         aria-label="Delete Quiz"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    {/* v2.5 Revision & Offline Export Quick Strip */}
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      <Link
+                        href={`/flashcards/?id=${encodeURIComponent(meta.id)}`}
+                        className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-line bg-canvas px-2 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-accent/50 hover:bg-accent-soft/40 hover:text-accent"
+                        title="Generate / Open NCERT Flashcards"
+                      >
+                        <Layers3 className="h-3 w-3" />
+                        Flashcards
+                      </Link>
+                      <Link
+                        href={`/cheatsheet/?id=${encodeURIComponent(meta.id)}`}
+                        className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-line bg-canvas px-2 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-accent/50 hover:bg-accent-soft/40 hover:text-accent"
+                        title="1-Page Printable Chapter Cheat Sheet"
+                      >
+                        <ScrollText className="h-3 w-3" />
+                        Cheat Sheet
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          downloadOfflineHtmlQuiz(bundle);
+                          toast(`Downloaded offline HTML quiz for "${meta.title}".`, 'success');
+                        }}
+                        className="inline-flex items-center justify-center gap-1 rounded-md border border-line bg-canvas px-2 py-1 text-[11px] font-medium text-ink-secondary transition hover:bg-subtle hover:text-ink"
+                        title="Download standalone offline HTML quiz"
+                        aria-label="Download offline HTML quiz"
+                      >
+                        <FileDown className="h-3 w-3" />
+                        <span className="hidden sm:inline">HTML</span>
                       </button>
                     </div>
                   </article>

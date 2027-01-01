@@ -22,6 +22,11 @@ import {
   idbDeleteUploadResume,
   idbSaveMockDeck,
   idbGetMockDeck,
+  idbListFlashcardDecks,
+  idbGetFlashcardDeck,
+  idbSaveFlashcardDeck,
+  idbGetCheatSheet,
+  idbSaveCheatSheet,
 } from '@/lib/local-db';
 import {
   fbDeleteQuiz,
@@ -39,10 +44,17 @@ import {
   fbSaveMockAttempt,
   fbListDailyLogs,
   fbIncrementDailyLog,
+  fbListFlashcardDecks,
+  fbGetFlashcardDeck,
+  fbSaveFlashcardDeck,
+  fbGetCheatSheet,
+  fbSaveCheatSheet,
 } from '@/lib/firebase';
 import type {
   AuthUser,
+  CheatSheetRecord,
   DailyLogRecord,
+  FlashcardDeckRecord,
   FullQuizBundle,
   GlobalStats,
   MistakeRecord,
@@ -463,3 +475,73 @@ export {
   idbSaveMockDeck as saveMockDeck,
   idbGetMockDeck as getMockDeck,
 };
+
+// ============================================================
+// v2.5 Flashcards, Cheat Sheets & Full Library JSON Backup
+// ============================================================
+
+export async function listFlashcardDecks(user: AuthUser): Promise<FlashcardDeckRecord[]> {
+  if (user.mode === 'firebase') return fbListFlashcardDecks(user.uid);
+  return idbListFlashcardDecks();
+}
+
+export async function getFlashcardDeck(
+  user: AuthUser,
+  deckId: string,
+): Promise<FlashcardDeckRecord | null> {
+  if (user.mode === 'firebase') return fbGetFlashcardDeck(user.uid, deckId);
+  return idbGetFlashcardDeck(deckId);
+}
+
+export async function saveFlashcardDeck(
+  user: AuthUser,
+  deck: FlashcardDeckRecord,
+): Promise<void> {
+  if (user.mode === 'firebase') {
+    await fbSaveFlashcardDeck(user.uid, deck);
+    return;
+  }
+  await idbSaveFlashcardDeck(deck);
+}
+
+export async function getCheatSheet(
+  user: AuthUser,
+  quizId: string,
+): Promise<CheatSheetRecord | null> {
+  if (user.mode === 'firebase') return fbGetCheatSheet(user.uid, quizId);
+  return idbGetCheatSheet(quizId);
+}
+
+export async function saveCheatSheet(
+  user: AuthUser,
+  sheet: CheatSheetRecord,
+): Promise<void> {
+  if (user.mode === 'firebase') {
+    await fbSaveCheatSheet(user.uid, sheet);
+    return;
+  }
+  await idbSaveCheatSheet(sheet);
+}
+
+export async function exportAllUserDataJson(user: AuthUser): Promise<string> {
+  const [quizzes, mistakes, mockAttempts, dailyLogs, flashcards] = await Promise.all([
+    getAllFullQuizzes(user),
+    listMistakes(user).catch(() => []),
+    listMockAttempts(user).catch(() => []),
+    listDailyLogs(user).catch(() => []),
+    listFlashcardDecks(user).catch(() => []),
+  ]);
+
+  const backup = {
+    app: 'NEETSlide Studio',
+    schemaVersion: '2.5',
+    exportedAt: new Date().toISOString(),
+    quizzes,
+    mistakes,
+    mockAttempts,
+    dailyLogs,
+    flashcards,
+  };
+
+  return JSON.stringify(backup, null, 2);
+}

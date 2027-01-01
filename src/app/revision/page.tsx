@@ -109,12 +109,20 @@ export default function RevisionBankPage() {
               unique NCERT explanations side by side.
             </p>
           </div>
-          <Link
-            href="/mistakes/"
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-accent/30 bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent hover:opacity-90"
-          >
-            <BookOpen className="h-3.5 w-3.5" /> Spaced-Repetition Notebook
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/flashcards/?source=bookmarks"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-subtle"
+            >
+              <Lightbulb className="h-3.5 w-3.5 text-pyq-text" /> Generate Flashcards
+            </Link>
+            <Link
+              href="/mistakes/"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-accent/30 bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent hover:opacity-90"
+            >
+              <BookOpen className="h-3.5 w-3.5" /> Spaced-Repetition Notebook
+            </Link>
+          </div>
         </div>
 
         {/* Filters */}

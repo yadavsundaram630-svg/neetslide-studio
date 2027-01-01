@@ -3,7 +3,11 @@ import {
   getGeminiModelCandidates,
   isModelNotFoundError,
 } from '@/lib/gemini-models';
+import { routeAiJson, type AiKeyPool, type AiRouteMeta } from '@/lib/aiRouter';
+import { buildAiHeaders, isStaticGithubPages } from '@/lib/aiClient';
 import type { OptionNumber, QuizQuestion, Subject } from '@/types/quiz';
+
+export type { AiKeyPool, AiRouteMeta };
 
 export interface ParsedPagePayload {
   pageNumber: number;
@@ -168,14 +172,11 @@ export async function generateContentWithModelFallback(
 }
 
 async function parseBatchDirectBrowser(params: {
-  apiKey: string;
-  model?: string;
+  pool: AiKeyPool;
   subject: Subject;
   pages: ParsedPagePayload[];
   answerKeyHint?: string;
-  onModelFallback?: (failedModel: string, nextModel: string) => void;
-}): Promise<QuizQuestion[]> {
-  const ai = new GoogleGenAI({ apiKey: params.apiKey });
+}): Promise<{ questions: QuizQuestion[]; aiMeta: AiRouteMeta }> {
   const prompt = buildNeetParsePrompt({
     subject: params.subject,
     pageNumbers: params.pages.map((p) => p.pageNumber),
@@ -192,50 +193,40 @@ async function parseBatchDirectBrowser(params: {
     parts.push({ inlineData: { mimeType, data } });
   }
 
-  const { response } = await generateContentWithModelFallback(ai, {
-    preferredModel: params.model,
-    contents: [{ role: 'user', parts }],
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: NEET_PARSE_RESPONSE_SCHEMA,
-      temperature: 0.15,
-    },
-    onModelFallback: params.onModelFallback,
+  const { data, meta } = await routeAiJson<{ questions?: RawGeminiQuestion[] }>({
+    task: 'vision',
+    pool: params.pool,
+    prompt,
+    parts,
+    responseSchema: NEET_PARSE_RESPONSE_SCHEMA,
+    temperature: 0.15,
+    timeoutMs: 14000,
   });
 
-  const text = response.text || '{}';
-  const parsed = JSON.parse(text) as { questions?: RawGeminiQuestion[] };
-  return normalizeGeminiQuestions(parsed.questions ?? [], params.pages[0]?.pageNumber ?? 1);
+  return {
+    questions: normalizeGeminiQuestions(data.questions ?? [], params.pages[0]?.pageNumber ?? 1),
+    aiMeta: meta,
+  };
 }
 
 async function parseBatchViaServerApi(params: {
-  apiKey?: string;
-  model?: string;
+  pool: AiKeyPool;
   subject: Subject;
   pages: ParsedPagePayload[];
   answerKeyHint?: string;
-}): Promise<QuizQuestion[]> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (params.apiKey) {
-    headers['x-gemini-api-key'] = params.apiKey;
-  }
-  if (params.model) {
-    headers['x-gemini-model'] = params.model;
-  }
-
+}): Promise<{ questions: QuizQuestion[]; aiMeta?: AiRouteMeta }> {
   const res = await fetch('/api/parse-pdf', {
     method: 'POST',
-    headers,
+    headers: buildAiHeaders(params.pool),
     body: JSON.stringify({
       subject: params.subject,
       pages: params.pages,
       answerKeyHint: params.answerKeyHint,
-      model: params.model,
+      model: params.pool.preferredGeminiModel,
     }),
   });
 
   if (res.status === 405) {
-    // Static hosting (GitHub Pages / Netlify static) has no /api POST route
     throw Object.assign(new Error('STATIC_NO_API'), { code: 'STATIC_NO_API' });
   }
 
@@ -255,7 +246,6 @@ async function parseBatchViaServerApi(params: {
       }
     }
     if (res.status === 404 && !hasJsonError) {
-      // Missing /api/parse-pdf route on static hosting (HTML 404)
       throw Object.assign(new Error('STATIC_NO_API'), { code: 'STATIC_NO_API' });
     }
     const err = new Error(errMsg) as Error & { status?: number };
@@ -263,8 +253,14 @@ async function parseBatchViaServerApi(params: {
     throw err;
   }
 
-  const data = (await res.json()) as { questions?: RawGeminiQuestion[] };
-  return normalizeGeminiQuestions(data.questions ?? [], params.pages[0]?.pageNumber ?? 1);
+  const data = (await res.json()) as {
+    questions?: RawGeminiQuestion[];
+    aiMeta?: AiRouteMeta;
+  };
+  return {
+    questions: normalizeGeminiQuestions(data.questions ?? [], params.pages[0]?.pageNumber ?? 1),
+    aiMeta: data.aiMeta,
+  };
 }
 
 function isRateLimitError(err: unknown): boolean {
@@ -280,60 +276,71 @@ function sleep(ms: number) {
 }
 
 /**
- * Parses a batch of 3–4 PDF page images with automatic exponential backoff on 429 rate limits
- * and automatic fallback across Gemini models on 404 model-not-found errors.
- * Uses server `/api/parse-pdf` when available, seamlessly falling back to direct browser @google/genai
- * on static hosts (GitHub Pages / Netlify).
+ * Parses a batch of 2–3 PDF page images with multi-key failover (Slot 1 -> Slot 2),
+ * exponential backoff on 429 rate limits, and static-host direct browser fallback.
  */
 export async function parsePdfBatchWithRetry(params: {
   apiKey?: string;
   model?: string;
+  pool?: AiKeyPool;
   subject: Subject;
   pages: ParsedPagePayload[];
   answerKeyHint?: string;
   onRetryWait?: (attempt: number, waitSec: number) => void;
   onModelFallback?: (failedModel: string, nextModel: string) => void;
+  onAiMeta?: (meta: AiRouteMeta) => void;
 }): Promise<QuizQuestion[]> {
-  const isStaticBuild = Boolean(process.env.NEXT_PUBLIC_BASE_PATH !== undefined && typeof window !== 'undefined' && window.location.hostname.endsWith('github.io'));
-  const maxAttempts = 4;
+  const pool: AiKeyPool = params.pool ?? {
+    geminiKey1: params.apiKey,
+    preferredGeminiModel: params.model,
+  };
+  const hasVisionKey = Boolean(pool.geminiKey1 || pool.geminiKey2);
+  const maxAttempts = 3;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      if (isStaticBuild && params.apiKey) {
-        return await parseBatchDirectBrowser({
-          apiKey: params.apiKey,
-          model: params.model,
+      if (isStaticGithubPages() && hasVisionKey) {
+        const res = await parseBatchDirectBrowser({
+          pool,
           subject: params.subject,
           pages: params.pages,
           answerKeyHint: params.answerKeyHint,
-          onModelFallback: params.onModelFallback,
         });
+        params.onAiMeta?.(res.aiMeta);
+        return res.questions;
       }
 
       try {
-        return await parseBatchViaServerApi(params);
+        const res = await parseBatchViaServerApi({
+          pool,
+          subject: params.subject,
+          pages: params.pages,
+          answerKeyHint: params.answerKeyHint,
+        });
+        if (res.aiMeta) params.onAiMeta?.(res.aiMeta);
+        return res.questions;
       } catch (innerErr: unknown) {
         const code = (innerErr as { code?: string })?.code;
         if (code === 'STATIC_NO_API') {
-          if (!params.apiKey) {
+          if (!hasVisionKey) {
             throw new Error(
-              'Add your free Google AI Studio Gemini API Key in Settings to parse PDFs directly in the browser.',
+              'Add at least one free Google AI Studio Gemini API Key in Settings to parse PDFs.',
             );
           }
-          return await parseBatchDirectBrowser({
-            apiKey: params.apiKey,
-            model: params.model,
+          const res = await parseBatchDirectBrowser({
+            pool,
             subject: params.subject,
             pages: params.pages,
             answerKeyHint: params.answerKeyHint,
-            onModelFallback: params.onModelFallback,
           });
+          params.onAiMeta?.(res.aiMeta);
+          return res.questions;
         }
         throw innerErr;
       }
     } catch (err) {
       if (isRateLimitError(err) && attempt < maxAttempts) {
-        const waitSec = Math.min(24, 3 * 2 ** (attempt - 1));
+        const waitSec = Math.min(20, 3 * 2 ** (attempt - 1));
         params.onRetryWait?.(attempt, waitSec);
         await sleep(waitSec * 1000);
         continue;
@@ -362,6 +369,7 @@ export interface HinglishTutorResult {
   hinglishExplanation: string;
   memoryTrick: string;
   modelUsed?: string;
+  aiMeta?: AiRouteMeta;
 }
 
 export const HINGLISH_RESPONSE_SCHEMA = {
@@ -399,53 +407,45 @@ export async function explainInHinglishWithFallback(params: {
   payload: HinglishRequestPayload;
   apiKey?: string;
   model?: string;
+  pool?: AiKeyPool;
 }): Promise<HinglishTutorResult> {
-  const isStaticBuild = Boolean(
-    process.env.NEXT_PUBLIC_BASE_PATH !== undefined &&
-      typeof window !== 'undefined' &&
-      window.location.hostname.endsWith('github.io'),
+  const pool: AiKeyPool = params.pool ?? {
+    geminiKey1: params.apiKey,
+    preferredGeminiModel: params.model,
+  };
+  const hasAnyKey = Boolean(
+    pool.geminiKey1 || pool.geminiKey2 || pool.groqKey || pool.openrouterKey,
   );
 
   const callDirect = async (): Promise<HinglishTutorResult> => {
-    if (!params.apiKey) {
-      throw new Error(
-        'Add your free Google AI Studio Gemini API Key in Settings to use the Hinglish AI Tutor.',
-      );
-    }
-    const ai = new GoogleGenAI({ apiKey: params.apiKey });
     const prompt = buildHinglishPrompt(params.payload);
-    const { response, modelUsed } = await generateContentWithModelFallback(ai, {
-      preferredModel: params.model,
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: HINGLISH_RESPONSE_SCHEMA,
-        temperature: 0.35,
-      },
-    });
-    const parsed = JSON.parse(response.text || '{}') as {
+    const { data, meta } = await routeAiJson<{
       hinglishExplanation?: string;
       memoryTrick?: string;
-    };
+    }>({
+      task: 'text',
+      pool,
+      prompt,
+      responseSchema: HINGLISH_RESPONSE_SCHEMA,
+      temperature: 0.35,
+      timeoutMs: 11000,
+    });
     return {
-      hinglishExplanation: (parsed.hinglishExplanation || '').trim(),
-      memoryTrick: (parsed.memoryTrick || '').trim(),
-      modelUsed,
+      hinglishExplanation: (data.hinglishExplanation || '').trim(),
+      memoryTrick: (data.memoryTrick || '').trim(),
+      modelUsed: meta.modelUsed,
+      aiMeta: meta,
     };
   };
 
-  if (isStaticBuild && params.apiKey) {
+  if (isStaticGithubPages() && hasAnyKey) {
     return callDirect();
   }
 
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (params.apiKey) headers['x-gemini-api-key'] = params.apiKey;
-  if (params.model) headers['x-gemini-model'] = params.model;
-
   const res = await fetch('/api/explain-hinglish', {
     method: 'POST',
-    headers,
-    body: JSON.stringify({ ...params.payload, model: params.model }),
+    headers: buildAiHeaders(pool),
+    body: JSON.stringify({ ...params.payload, model: pool.preferredGeminiModel }),
   });
 
   if (res.status === 405) {

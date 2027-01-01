@@ -239,11 +239,12 @@ export default function UploadStudioPage() {
         });
         setProgressPct(92);
       } else {
-        // Resumable batch parsing with Gemini 3.5 Flash Lite (+ automatic 404 fallback)
+        // Resumable batch parsing with 4-slot AI failover (capped at 3 pages for Vercel 10s guard)
         const completedSet = new Set<number>(resumeFrom?.completedPages ?? []);
         let rawQuestions: QuizQuestion[] = resumeFrom ? [...resumeFrom.questions] : [];
         const remainingPayloads = allPagePayloads.filter((p) => !completedSet.has(p.pageNumber));
         const activeModel = settings.geminiModel || 'gemini-3.5-flash-lite';
+        const cappedBatch = Math.min(3, Math.max(1, effectiveBatch));
 
         // Save initial draft right away so rendered pages persist for resume
         if (currentResumeKey) {
@@ -255,7 +256,7 @@ export default function UploadStudioPage() {
             subject: effectiveSubject,
             fromPage: start,
             toPage: end,
-            batchSize: effectiveBatch,
+            batchSize: cappedBatch,
             answerKeyPaste: effectiveAnswerKey,
             completedPages: Array.from(completedSet),
             nextPage: remainingPayloads[0]?.pageNumber ?? start,
@@ -267,8 +268,8 @@ export default function UploadStudioPage() {
           setPendingResume(initDraft);
         }
 
-        for (let i = 0; i < remainingPayloads.length; i += effectiveBatch) {
-          const batch = remainingPayloads.slice(i, i + effectiveBatch);
+        for (let i = 0; i < remainingPayloads.length; i += cappedBatch) {
+          const batch = remainingPayloads.slice(i, i + cappedBatch);
           const firstPg = batch[0].pageNumber;
           const lastPg = batch[batch.length - 1].pageNumber;
           setStatusMessage(
@@ -276,11 +277,21 @@ export default function UploadStudioPage() {
           );
 
           const batchResult = await parsePdfBatchWithRetry({
-            apiKey: settings.geminiApiKey || undefined,
-            model: settings.geminiModel || undefined,
+            pool: {
+              geminiKey1: settings.geminiApiKey || undefined,
+              geminiKey2: settings.geminiApiKey2 || undefined,
+              groqKey: settings.groqApiKey || undefined,
+              openrouterKey: settings.openrouterApiKey || undefined,
+              preferredGeminiModel: settings.geminiModel || undefined,
+            },
             subject: effectiveSubject,
             pages: batch,
             answerKeyHint: keyHintText || undefined,
+            onAiMeta: (m) => {
+              if (m.failoversCount > 0) {
+                toast(`Powered by ${m.usedLabel}`, 'info');
+              }
+            },
             onModelFallback: (failedModel, nextModel) => {
               setStatusMessage(
                 `Model ${failedModel} unavailable (404). Retrying with ${nextModel}...`,
@@ -296,7 +307,7 @@ export default function UploadStudioPage() {
           rawQuestions = rawQuestions.concat(batchResult);
           for (const bp of batch) completedSet.add(bp.pageNumber);
 
-          const nextPayload = remainingPayloads[i + effectiveBatch];
+          const nextPayload = remainingPayloads[i + cappedBatch];
           const updatedDraft: UploadResumeDraft = {
             key: currentResumeKey,
             fileName: resumeFrom?.fileName ?? pdfFile?.name ?? 'module.pdf',
@@ -603,7 +614,6 @@ export default function UploadStudioPage() {
                 >
                   <option value={2}>2p</option>
                   <option value={3}>3p</option>
-                  <option value={4}>4p</option>
                 </select>
               </div>
             </div>

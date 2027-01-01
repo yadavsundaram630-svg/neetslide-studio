@@ -25,7 +25,9 @@ import {
 } from 'firebase/firestore';
 import { getActiveFirebaseConfig } from '@/lib/settings';
 import type {
+  CheatSheetRecord,
   DailyLogRecord,
+  FlashcardDeckRecord,
   FullQuizBundle,
   MistakeRecord,
   MockAttemptRecord,
@@ -391,5 +393,60 @@ export async function fbIncrementDailyLog(
     },
     { merge: true },
   );
+}
+
+// ============================================================
+// v2.5 Firestore Caching: Flashcards & Cheat Sheets
+// ============================================================
+
+export async function fbListFlashcardDecks(uid: string): Promise<FlashcardDeckRecord[]> {
+  const instance = getFirebaseApp();
+  if (!instance) throw new Error('Firebase not configured');
+  const snap = await getDocs(collection(instance.db, 'users', uid, 'flashcards'));
+  return snap.docs
+    .map((d) => ({ ...(d.data() as FlashcardDeckRecord), id: d.id }))
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+}
+
+export async function fbGetFlashcardDeck(
+  uid: string,
+  deckId: string,
+): Promise<FlashcardDeckRecord | null> {
+  const instance = getFirebaseApp();
+  if (!instance) throw new Error('Firebase not configured');
+  const snap = await getDoc(doc(instance.db, 'users', uid, 'flashcards', deckId));
+  if (!snap.exists()) return null;
+  return { ...(snap.data() as FlashcardDeckRecord), id: snap.id };
+}
+
+export async function fbSaveFlashcardDeck(
+  uid: string,
+  deck: FlashcardDeckRecord,
+): Promise<void> {
+  const instance = getFirebaseApp();
+  if (!instance) throw new Error('Firebase not configured');
+  const clean = JSON.parse(JSON.stringify(deck)) as FlashcardDeckRecord;
+  await setDoc(doc(instance.db, 'users', uid, 'flashcards', deck.id), clean);
+}
+
+export async function fbGetCheatSheet(
+  uid: string,
+  quizId: string,
+): Promise<CheatSheetRecord | null> {
+  const instance = getFirebaseApp();
+  if (!instance) throw new Error('Firebase not configured');
+  const snap = await getDoc(doc(instance.db, 'users', uid, 'cheatsheets', quizId));
+  if (!snap.exists()) return null;
+  return { ...(snap.data() as CheatSheetRecord), quizId: snap.id };
+}
+
+export async function fbSaveCheatSheet(
+  uid: string,
+  sheet: CheatSheetRecord,
+): Promise<void> {
+  const instance = getFirebaseApp();
+  if (!instance) throw new Error('Firebase not configured');
+  const clean = JSON.parse(JSON.stringify(sheet)) as CheatSheetRecord;
+  await setDoc(doc(instance.db, 'users', uid, 'cheatsheets', sheet.quizId), clean);
 }
 

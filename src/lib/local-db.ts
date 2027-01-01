@@ -1,6 +1,8 @@
 import type {
+  CheatSheetRecord,
   DailyLogRecord,
   DraftQuizPayload,
+  FlashcardDeckRecord,
   FullQuizBundle,
   MistakeRecord,
   MockAttemptRecord,
@@ -12,18 +14,21 @@ import type {
 } from '@/types/quiz';
 
 const DB_NAME = 'neetslide_studio_db_v1';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 const STORE_QUIZZES = 'quizzes';
 const STORE_QUESTIONS = 'questions';
 const STORE_PROGRESS = 'progress';
 const STORE_DRAFT_PAGES = 'draft_pages';
-// v2 stores (added non-destructively in DB_VERSION 2)
+// v2 stores
 const STORE_MISTAKES = 'mistakes';
 const STORE_MOCK_ATTEMPTS = 'mock_attempts';
 const STORE_DAILY_LOGS = 'daily_logs';
 const STORE_UPLOAD_RESUMES = 'upload_resumes';
 const STORE_MOCK_DECKS = 'mock_decks';
+// v2.5 stores
+const STORE_FLASHCARDS = 'flashcards';
+const STORE_CHEATSHEETS = 'cheatsheets';
 
 function openDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -61,6 +66,12 @@ function openDB(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_MOCK_DECKS)) {
         db.createObjectStore(STORE_MOCK_DECKS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_FLASHCARDS)) {
+        db.createObjectStore(STORE_FLASHCARDS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_CHEATSHEETS)) {
+        db.createObjectStore(STORE_CHEATSHEETS, { keyPath: 'quizId' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -376,6 +387,45 @@ export async function idbGetMockDeck(id: string): Promise<MockDeckPayload | null
   const tx = db.transaction(STORE_MOCK_DECKS, 'readonly');
   const item = await reqPromise(tx.objectStore(STORE_MOCK_DECKS).get(id));
   return (item as MockDeckPayload) ?? null;
+}
+
+// ============================================================
+// v2.5 Flashcards & Cheat Sheets
+// ============================================================
+
+export async function idbListFlashcardDecks(): Promise<FlashcardDeckRecord[]> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_FLASHCARDS, 'readonly');
+  const items = await reqPromise(tx.objectStore(STORE_FLASHCARDS).getAll());
+  return (items as FlashcardDeckRecord[]).sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function idbGetFlashcardDeck(id: string): Promise<FlashcardDeckRecord | null> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_FLASHCARDS, 'readonly');
+  const item = await reqPromise(tx.objectStore(STORE_FLASHCARDS).get(id));
+  return (item as FlashcardDeckRecord) ?? null;
+}
+
+export async function idbSaveFlashcardDeck(deck: FlashcardDeckRecord): Promise<void> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_FLASHCARDS, 'readwrite');
+  tx.objectStore(STORE_FLASHCARDS).put(deck);
+  await txDone(tx);
+}
+
+export async function idbGetCheatSheet(quizId: string): Promise<CheatSheetRecord | null> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_CHEATSHEETS, 'readonly');
+  const item = await reqPromise(tx.objectStore(STORE_CHEATSHEETS).get(quizId));
+  return (item as CheatSheetRecord) ?? null;
+}
+
+export async function idbSaveCheatSheet(sheet: CheatSheetRecord): Promise<void> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_CHEATSHEETS, 'readwrite');
+  tx.objectStore(STORE_CHEATSHEETS).put(sheet);
+  await txDone(tx);
 }
 
 export type { DraftQuizPayload };

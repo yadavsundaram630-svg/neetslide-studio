@@ -216,12 +216,20 @@ export default function MistakeNotebookPage() {
               <strong className="text-accent">Mastered</strong> after 2 consecutive correct tries.
             </p>
           </div>
-          <Link
-            href="/revision/"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:underline"
-          >
-            <BookOpen className="h-3.5 w-3.5" /> Open Bookmarked Doubts
-          </Link>
+          <div className="flex flex-wrap items-center gap-3">
+            <Link
+              href="/flashcards/?source=mistakes"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-accent/30 bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent hover:opacity-90"
+            >
+              <Sparkles className="h-3.5 w-3.5" /> Generate Flashcards
+            </Link>
+            <Link
+              href="/revision/"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:underline"
+            >
+              <BookOpen className="h-3.5 w-3.5" /> Open Bookmarked Doubts
+            </Link>
+          </div>
         </div>
 
         {/* Tabs */}

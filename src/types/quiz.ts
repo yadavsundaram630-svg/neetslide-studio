@@ -77,6 +77,9 @@ export interface FirebaseUserConfig {
 
 export interface AppSettings {
   geminiApiKey: string;
+  geminiApiKey2?: string;
+  groqApiKey?: string;
+  openrouterApiKey?: string;
   geminiModel?: string;
   firebaseConfig?: FirebaseUserConfig;
   soundEnabled: boolean;
@@ -242,4 +245,38 @@ export interface MockDeckPayload {
   createdAt: number;
   /** Optional custom mode origin */
   kind?: 'mock' | 'mistakes' | 'topic';
+}
+
+// ============================================================
+// v2.5 Power Revision Features
+// ============================================================
+
+export interface FlashcardItem {
+  id: string;
+  front: string;
+  back: string;
+  trick: string;
+  topic: string;
+  year?: string;
+  status?: 'new' | 'got_it' | 'review';
+}
+
+export interface FlashcardDeckRecord {
+  id: string;
+  title: string;
+  subject: Subject | 'Mixed';
+  cards: FlashcardItem[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CheatSheetRecord {
+  quizId: string;
+  title: string;
+  subject: Subject;
+  scientistsAndYears: Array<{ name: string; contribution: string }>;
+  ncertFactsAndExceptions: string[];
+  coreFormulas: Array<{ label: string; formula: string; note: string }>;
+  topPyqTraps: string[];
+  createdAt: number;
 }

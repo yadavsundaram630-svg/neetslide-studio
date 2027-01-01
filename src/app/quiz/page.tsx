@@ -29,10 +29,12 @@ import {
 import { TopNav } from '@/components/TopNav';
 import { FormattedQuestion } from '@/components/FormattedQuestion';
 import { FormattedStem } from '@/components/FormattedStem';
+import { VoiceReadAloud } from '@/components/VoiceReadAloud';
 import { ConfirmModal } from '@/components/ConfirmModal';
 import { useApp } from '@/components/AppProvider';
 import { playCorrectSound, playWrongSound } from '@/lib/audio';
-import { explainInHinglishWithFallback } from '@/lib/gemini';
+import { explainInHinglishWithFallback, type AiRouteMeta } from '@/lib/gemini';
+import { buildKeyPoolFromSettings } from '@/lib/aiClient';
 import {
   computeQuizStats,
   getFullQuiz,
@@ -128,11 +130,13 @@ function QuizPlayerInner() {
   const [hinglishLoading, setHinglishLoading] = useState(false);
   const [hinglishError, setHinglishError] = useState('');
   const [hinglishOpen, setHinglishOpen] = useState(false);
+  const [hinglishAiMeta, setHinglishAiMeta] = useState<AiRouteMeta | null>(null);
 
   const highlightTraps = settings.highlightTraps ?? true;
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchStartXRef = useRef<number | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
 
   useEffect(() => {
     setTimerMode(settings.defaultTimerMode || 'practice');
@@ -270,11 +274,20 @@ function QuizPlayerInner() {
   const persistProgressDebounced = useCallback(
     (nextProgress: QuizProgress) => {
       if (!user || deckKind !== 'quiz') return;
+      // Instant localStorage snapshot so refresh never loses the latest tap while cutting Firestore writes ~70%
+      try {
+        window.localStorage.setItem(
+          `neetslide_progress_snap_${nextProgress.quizId}`,
+          JSON.stringify(nextProgress),
+        );
+      } catch {
+        // ignore quota errors
+      }
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       saveTimerRef.current = setTimeout(() => {
         const nextStats = computeQuizStats(questions, nextProgress.answers);
         saveProgress(user, nextProgress, nextStats).catch((err) => console.error(err));
-      }, 220);
+      }, 2000);
     },
     [user, questions, deckKind],
   );
@@ -574,10 +587,10 @@ function QuizPlayerInner() {
 
     setHinglishLoading(true);
     setHinglishOpen(true);
+    setHinglishAiMeta(null);
     try {
       const res = await explainInHinglishWithFallback({
-        apiKey: settings.geminiApiKey || undefined,
-        model: settings.geminiModel || undefined,
+        pool: buildKeyPoolFromSettings(settings),
         payload: {
           question: currentQ.question,
           options: currentQ.options,
@@ -587,6 +600,7 @@ function QuizPlayerInner() {
           topic: currentQ.topic,
         },
       });
+      if (res.aiMeta) setHinglishAiMeta(res.aiMeta);
 
       const patch = {
         hinglishExplanation: res.hinglishExplanation,
@@ -682,15 +696,25 @@ function QuizPlayerInner() {
   }, [safeSlideIdx, goToIndex, handleSelectOption, handleToggleBookmark, examMode, submitted]);
 
   const handleTouchStart = (e: React.TouchEvent) => {
-    touchStartXRef.current = e.touches[0].clientX;
+    const x = e.touches[0].clientX;
+    // Ignore swipes starting within 24px of left/right edges so Android back gesture never conflicts
+    if (x < 24 || x > window.innerWidth - 24) {
+      touchStartXRef.current = null;
+      touchStartYRef.current = null;
+      return;
+    }
+    touchStartXRef.current = x;
+    touchStartYRef.current = e.touches[0].clientY;
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (touchStartXRef.current === null) return;
-    const diff = e.changedTouches[0].clientX - touchStartXRef.current;
+    if (touchStartXRef.current === null || touchStartYRef.current === null) return;
+    const dx = e.changedTouches[0].clientX - touchStartXRef.current;
+    const dy = e.changedTouches[0].clientY - touchStartYRef.current;
     touchStartXRef.current = null;
-    if (Math.abs(diff) > 64) {
-      if (diff < 0) goToIndex(safeSlideIdx + 1);
+    touchStartYRef.current = null;
+    if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      if (dx < 0) goToIndex(safeSlideIdx + 1);
       else goToIndex(safeSlideIdx - 1);
     }
   };
@@ -1070,7 +1094,15 @@ function QuizPlayerInner() {
                     ) : null}
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <VoiceReadAloud
+                      compact
+                      text={
+                        isAnswerRevealed
+                          ? `Question ${currentQ.qNum}. ${currentQ.question}. Options: 1, ${currentQ.options[0]}. 2, ${currentQ.options[1]}. 3, ${currentQ.options[2]}. 4, ${currentQ.options[3]}. Official Answer: Option ${currentQ.answer}. ${currentQ.explanation}`
+                          : `Question ${currentQ.qNum}. ${currentQ.question}. Options: 1, ${currentQ.options[0]}. 2, ${currentQ.options[1]}. 3, ${currentQ.options[2]}. 4, ${currentQ.options[3]}.`
+                      }
+                    />
                     {examMode && !submitted ? (
                       <button
                         type="button"
@@ -1306,10 +1338,15 @@ function QuizPlayerInner() {
                     {/* Hinglish + Memory Trick Panel */}
                     {hinglishOpen ? (
                       <div className="mt-3 rounded-xl border border-pyq-border bg-pyq-bg/60 p-4 text-sm leading-relaxed text-ink">
-                        <div className="mb-1.5 flex items-center justify-between">
+                        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 font-display text-xs font-bold uppercase tracking-wide text-pyq-text">
                             <Sparkles className="h-3.5 w-3.5" /> Hinglish Tutor + NEET Trick
                           </span>
+                          {hinglishAiMeta && hinglishAiMeta.failoversCount > 0 ? (
+                            <span className="rounded border border-pyq-border bg-surface px-2 py-0.5 text-[10px] font-semibold text-pyq-text">
+                              Powered by {hinglishAiMeta.usedLabel}
+                            </span>
+                          ) : null}
                         </div>
                         {hinglishLoading ? (
                           <p className="flex items-center gap-2 text-xs text-ink-secondary">

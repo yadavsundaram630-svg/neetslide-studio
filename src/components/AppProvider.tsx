@@ -27,6 +27,8 @@ interface ToastItem {
 interface AppContextValue {
   user: AuthUser | null;
   authLoading: boolean;
+  authErrorCode: string | null;
+  clearAuthError: () => void;
   firebaseReady: boolean;
   theme: 'light' | 'dark';
   toggleTheme: () => void;
@@ -53,11 +55,14 @@ const LOCAL_USER: AuthUser = {
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
   const [firebaseReady, setFirebaseReady] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const clearAuthError = useCallback(() => setAuthErrorCode(null), []);
 
   const toast = useCallback((message: string, kind: ToastItem['kind'] = 'info') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -94,6 +99,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const unsub = subscribeFirebaseAuth((fbUser) => {
       if (fbUser) {
         setLocalSession(false);
+        setAuthErrorCode(null);
         setUser({
           uid: fbUser.uid,
           displayName: fbUser.displayName,
@@ -128,6 +134,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signInGoogle = useCallback(async () => {
+    setAuthErrorCode(null);
     try {
       const fbUser = await firebaseSignInWithGoogle();
       setLocalSession(false);
@@ -140,14 +147,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       });
       toast('Signed in with Google — Firestore sync active.', 'success');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
-      toast(msg, 'error');
+      const code = (err as { code?: string })?.code ?? null;
+      if (code === 'auth/unauthorized-domain') {
+        setAuthErrorCode('auth/unauthorized-domain');
+        toast('Add this domain to Firebase Authorized Domains.', 'error');
+      } else {
+        setAuthErrorCode(code);
+        const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
+        toast(msg, 'error');
+      }
       throw err;
     }
   }, [toast]);
 
   const enterLocalMode = useCallback(() => {
     setLocalSession(true);
+    setAuthErrorCode(null);
     setUser(LOCAL_USER);
     toast('Opened Personal Local Workspace (IndexedDB).', 'success');
   }, [toast]);
@@ -166,6 +181,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         authLoading,
+        authErrorCode,
+        clearAuthError,
         firebaseReady,
         theme,
         toggleTheme,
