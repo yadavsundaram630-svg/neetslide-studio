@@ -428,6 +428,13 @@ export default function DashboardPage() {
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             <Link
+              href="/tests/"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-subtle"
+            >
+              <BookOpenCheck className="h-3.5 w-3.5 text-accent" />
+              Tests
+            </Link>
+            <Link
               href="/mistakes/"
               className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-subtle"
             >

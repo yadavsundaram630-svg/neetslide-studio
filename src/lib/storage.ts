@@ -300,7 +300,16 @@ export async function updateQuestionCacheFields(
   user: AuthUser,
   quizId: string,
   qId: string,
-  patch: Partial<Pick<QuizQuestion, 'hinglishExplanation' | 'memoryTrick'>>,
+  patch: Partial<
+    Pick<
+      QuizQuestion,
+      | 'hinglishExplanation'
+      | 'memoryTrick'
+      | 'answer'
+      | 'verificationStatus'
+      | 'mismatchReason'
+    >
+  >,
 ): Promise<void> {
   if (user.mode === 'firebase') {
     await fbUpdateQuestionPatch(user.uid, quizId, qId, patch);

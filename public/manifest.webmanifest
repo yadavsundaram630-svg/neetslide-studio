@@ -1,0 +1,31 @@
+{
+  "name": "NEETSlide Studio",
+  "short_name": "NEETSlide",
+  "description": "Personal NEET PDF-to-PPT quiz workspace with +4/-1 marking, Spaced-Repetition Mistake Notebook, KaTeX equations, Hinglish AI Tutor, and Mock Test Builder.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#090d16",
+  "theme_color": "#10b981",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

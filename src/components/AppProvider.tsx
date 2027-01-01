@@ -24,6 +24,11 @@ interface ToastItem {
   kind: 'info' | 'success' | 'error';
 }
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
 interface AppContextValue {
   user: AuthUser | null;
   authLoading: boolean;
@@ -40,6 +45,8 @@ interface AppContextValue {
   enterLocalMode: () => void;
   signOut: () => Promise<void>;
   toast: (message: string, kind?: ToastItem['kind']) => void;
+  canInstallPwa: boolean;
+  promptInstallPwa: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -61,6 +68,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
 
   const clearAuthError = useCallback(() => setAuthErrorCode(null), []);
 
@@ -71,6 +79,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3400);
   }, []);
+
+  // Listen for Android Chrome / Desktop beforeinstallprompt
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallEvent(e as BeforeInstallPromptEvent);
+    };
+    const onInstalled = () => {
+      setInstallEvent(null);
+      toast('NEETSlide Studio installed!', 'success');
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, [toast]);
+
+  const promptInstallPwa = useCallback(async () => {
+    if (!installEvent) return;
+    try {
+      await installEvent.prompt();
+      const choice = await installEvent.userChoice;
+      if (choice.outcome === 'accepted') {
+        setInstallEvent(null);
+      }
+    } catch {
+      setInstallEvent(null);
+    }
+  }, [installEvent]);
 
   // Initialize theme and settings on client mount
   useEffect(() => {
@@ -194,6 +233,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         enterLocalMode,
         signOut,
         toast,
+        canInstallPwa: Boolean(installEvent),
+        promptInstallPwa,
       }}
     >
       {children}

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'neetslide-studio-shell-v25';
+const CACHE_NAME = 'neetslide-studio-shell-v3';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -7,7 +7,12 @@ self.addEventListener('install', (event) => {
       .open(CACHE_NAME)
       .then((cache) =>
         cache
-          .addAll(['./manifest.json', './icons/icon-192.png', './icons/icon-512.png'])
+          .addAll([
+            './manifest.webmanifest',
+            './icons/icon-192.png',
+            './icons/icon-512.png',
+            './icons/icon-maskable-512.png',
+          ])
           .catch(() => {}),
       ),
   );
@@ -24,58 +29,49 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+function shouldBypassCache(url) {
+  const host = url.hostname.toLowerCase();
+  if (url.pathname.includes('/api/')) return true;
+  if (
+    host.includes('firebaseapp.com') ||
+    host.includes('firebaseio.com') ||
+    host.includes('identitytoolkit.googleapis.com') ||
+    host.includes('securetoken.googleapis.com') ||
+    host.includes('firestore.googleapis.com') ||
+    host.includes('generativelanguage.googleapis.com') ||
+    host.includes('api.groq.com') ||
+    host.includes('openrouter.ai') ||
+    url.pathname.includes('/__/auth/')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
+  if (shouldBypassCache(url)) return;
+  if (url.origin !== self.location.origin) return;
 
-  // Network-First for /api/* routes (always hit live backend, never stale cache)
-  if (url.origin === self.location.origin && url.pathname.includes('/api/')) {
-    event.respondWith(fetch(req));
-    return;
-  }
-
-  // Network-First for HTML navigations so fresh deploys appear immediately
-  if (req.mode === 'navigate') {
-    event.respondWith(
-      fetch(req)
-        .then((res) => {
-          if (res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
-          }
-          return res;
-        })
-        .catch(() => caches.match(req).then((hit) => hit || caches.match('./'))),
-    );
-    return;
-  }
-
-  // Cache-First for static icons, fonts, and CSS/JS chunks
-  const isStaticAsset =
-    url.pathname.includes('/_next/static/') ||
-    url.pathname.includes('/icons/') ||
-    url.pathname.endsWith('.css') ||
-    url.pathname.endsWith('.js') ||
-    url.pathname.endsWith('.mjs') ||
-    url.pathname.endsWith('.png') ||
-    url.pathname.endsWith('.svg') ||
-    url.pathname.endsWith('.woff2') ||
-    url.pathname.endsWith('.woff');
-
-  if (isStaticAsset && url.origin === self.location.origin) {
-    event.respondWith(
-      caches.match(req).then((cached) => {
-        if (cached) return cached;
-        return fetch(req).then((res) => {
-          if (res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
-          }
-          return res;
-        });
-      }),
-    );
-  }
+  // Lightweight network-first with cache fallback
+  event.respondWith(
+    fetch(req)
+      .then((res) => {
+        if (res.ok && res.type === 'basic') {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
+        }
+        return res;
+      })
+      .catch(() =>
+        caches.match(req).then((cached) => {
+          if (cached) return cached;
+          if (req.mode === 'navigate') return caches.match('./');
+          return Response.error();
+        }),
+      ),
+  );
 });

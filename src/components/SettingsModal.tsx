@@ -26,7 +26,16 @@ import type { KeyTestResult } from '@/lib/aiRouter';
 import type { FirebaseUserConfig, TimerMode } from '@/types/quiz';
 
 export function SettingsModal() {
-  const { user, settings, updateSettings, settingsOpen, setSettingsOpen, toast } = useApp();
+  const {
+    user,
+    settings,
+    updateSettings,
+    settingsOpen,
+    setSettingsOpen,
+    toast,
+    canInstallPwa,
+    promptInstallPwa,
+  } = useApp();
 
   const [geminiApiKey, setGeminiApiKey] = useState(settings.geminiApiKey);
   const [geminiApiKey2, setGeminiApiKey2] = useState(settings.geminiApiKey2 || '');
@@ -417,15 +426,27 @@ export function SettingsModal() {
                 Export all quizzes, mistakes, mocks, flashcards & progress as JSON.
               </p>
             </div>
-            <button
-              type="button"
-              disabled={exporting}
-              onClick={handleBackupJson}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-subtle disabled:opacity-60"
-            >
-              <Download className="h-3.5 w-3.5 text-accent" />
-              {exporting ? 'Exporting...' : 'Backup All Data (.json)'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {canInstallPwa ? (
+                <button
+                  type="button"
+                  onClick={promptInstallPwa}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-accent-hover"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Install App
+                </button>
+              ) : null}
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={handleBackupJson}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-subtle disabled:opacity-60"
+              >
+                <Download className="h-3.5 w-3.5 text-accent" />
+                {exporting ? 'Exporting...' : 'Backup All Data (.json)'}
+              </button>
+            </div>
           </section>
 
           {/* Optional Firebase Config */}

@@ -11,6 +11,7 @@ import {
   ArrowLeft,
   Cloud,
   HardDrive,
+  Download,
 } from 'lucide-react';
 import { useApp } from '@/components/AppProvider';
 
@@ -21,7 +22,15 @@ interface TopNavProps {
 }
 
 export function TopNav({ backHref, backLabel, rightSlot }: TopNavProps) {
-  const { user, theme, toggleTheme, setSettingsOpen, signOut } = useApp();
+  const {
+    user,
+    theme,
+    toggleTheme,
+    setSettingsOpen,
+    signOut,
+    canInstallPwa,
+    promptInstallPwa,
+  } = useApp();
 
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-surface/95 backdrop-blur-sm">
@@ -78,6 +87,19 @@ export function TopNav({ backHref, backLabel, rightSlot }: TopNavProps) {
         {/* Right: Single-row controls */}
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           {rightSlot}
+
+          {canInstallPwa ? (
+            <button
+              type="button"
+              onClick={promptInstallPwa}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-accent/35 bg-accent-soft px-2.5 text-xs font-semibold text-accent transition hover:opacity-90"
+              aria-label="Install NEETSlide Studio app"
+              title="Install App"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Install App</span>
+            </button>
+          ) : null}
 
           <button
             type="button"

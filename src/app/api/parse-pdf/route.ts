@@ -5,7 +5,7 @@ import {
   type ParsedPagePayload,
   type RawGeminiQuestion,
 } from '@/lib/gemini';
-import { extractKeyPoolFromRequest, routeAiJson } from '@/lib/aiRouter';
+import { extractKeyPoolFromRequest, formatFriendlyAiError, routeAiJson } from '@/lib/aiRouter';
 import { isModelNotFoundError } from '@/lib/gemini-models';
 import type { Subject } from '@/types/quiz';
 
@@ -61,9 +61,10 @@ export async function POST(req: Request) {
       aiMeta: meta,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to parse PDF pages with AI';
-    const is429 = /429|quota|rate|resource_exhausted/i.test(message);
-    const status = (err as { status?: number })?.status || (is429 ? 429 : isModelNotFoundError(err) ? 404 : 500);
+    const message = formatFriendlyAiError(err);
+    const rawMsg = err instanceof Error ? err.message : '';
+    const isBusy = /429|503|504|408|quota|rate|resource_exhausted|unavailable|high demand|overloaded/i.test(rawMsg);
+    const status = (err as { status?: number })?.status || (isBusy ? 503 : isModelNotFoundError(err) ? 404 : 500);
     return NextResponse.json({ error: message }, { status });
   }
 }

@@ -5,7 +5,7 @@ import {
   type FlashcardSourceItem,
   type GeneratedFlashcard,
 } from '@/lib/aiPrompts';
-import { extractKeyPoolFromRequest, routeAiJson } from '@/lib/aiRouter';
+import { extractKeyPoolFromRequest, formatFriendlyAiError, routeAiJson } from '@/lib/aiRouter';
 import type { Subject } from '@/types/quiz';
 
 export const maxDuration = 45;
@@ -44,7 +44,7 @@ export async function POST(req: Request) {
       aiMeta: meta,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to generate flashcards';
+    const message = formatFriendlyAiError(err);
     const status = (err as { status?: number })?.status || 500;
     return NextResponse.json({ error: message }, { status });
   }

@@ -22,6 +22,11 @@ export interface QuizQuestion {
   /** v2 optional cached AI Hinglish explanation & NEET memory trick */
   hinglishExplanation?: string;
   memoryTrick?: string;
+  /** v3 optional 3-way verification fields (backward compatible) */
+  verificationStatus?: 'verified' | 'needs_review';
+  pdfKey?: OptionNumber;
+  aiSuggestedKey?: OptionNumber;
+  mismatchReason?: string;
 }
 
 export interface QuizStats {
@@ -191,6 +196,10 @@ export interface MockAttemptRecord {
   timeSpentSec: number;
   examMode: boolean;
   createdAt: number;
+  /** v3 optional fields for dedicated Test Section & post-submit Review Mode */
+  subject?: Subject | 'Mixed';
+  deckId?: string;
+  answers?: Record<string, OptionNumber>;
 }
 
 export interface DailyLogRecord {

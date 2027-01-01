@@ -26,7 +26,7 @@ import {
   saveFlashcardDeck,
 } from '@/lib/storage';
 import type { FlashcardSourceItem } from '@/lib/aiPrompts';
-import type { AiRouteMeta } from '@/lib/aiRouter';
+import { formatFriendlyAiError, type AiRouteMeta } from '@/lib/aiRouter';
 import type { FlashcardDeckRecord, Subject } from '@/types/quiz';
 
 function FlashcardsInner() {
@@ -164,8 +164,7 @@ function FlashcardsInner() {
         await saveFlashcardDeck(user, newDeck).catch(() => {});
         toast(`Generated ${newDeck.cards.length} active-recall flashcards.`, 'success');
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Failed to generate flashcards.';
-        setErrorMsg(msg);
+        setErrorMsg(formatFriendlyAiError(err));
       } finally {
         setLoading(false);
         setGenerating(false);

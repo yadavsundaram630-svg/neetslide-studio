@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import {
   Play,
@@ -12,9 +12,11 @@ import {
   Layers,
   History,
   Trophy,
+  Eye,
 } from 'lucide-react';
 import { TopNav } from '@/components/TopNav';
 import { useApp } from '@/components/AppProvider';
+import { inferQuizSubject } from '@/lib/subject-detect';
 import {
   getAllFullQuizzes,
   listMockAttempts,
@@ -38,8 +40,15 @@ function shuffle<T>(arr: T[]): T[] {
   return copy;
 }
 
-export default function MockBuilderPage() {
+function MockBuilderInner() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const querySubj = searchParams.get('subject');
+  const prefilterSubject: Subject | null =
+    querySubj === 'Biology' || querySubj === 'Physics' || querySubj === 'Chemistry'
+      ? querySubj
+      : null;
+
   const { user, authLoading, toast } = useApp();
 
   const [bundles, setBundles] = useState<FullQuizBundle[]>([]);
@@ -47,12 +56,12 @@ export default function MockBuilderPage() {
   const [loading, setLoading] = useState(true);
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [preset, setPreset] = useState<PresetMode>('neet720');
+  const [preset, setPreset] = useState<PresetMode>(prefilterSubject ? 'custom' : 'neet720');
   const [customCount, setCustomCount] = useState<number>(45);
   const [customDuration, setCustomDuration] = useState<number>(45);
   const [prioritizeWeak, setPrioritizeWeak] = useState(true);
   const [examMode, setExamMode] = useState(true);
-  const [title, setTitle] = useState('');
+  const [title, setTitle] = useState(prefilterSubject ? `${prefilterSubject} Subject Mock` : '');
 
   const loadData = useCallback(async () => {
     if (!user) return;
@@ -64,14 +73,17 @@ export default function MockBuilderPage() {
       ]);
       setBundles(bList);
       setHistory(hList);
-      setSelectedIds(new Set(bList.map((b) => b.meta.id)));
+      const initial = prefilterSubject
+        ? bList.filter((b) => inferQuizSubject(b.meta) === prefilterSubject)
+        : bList;
+      setSelectedIds(new Set(initial.map((b) => b.meta.id)));
     } catch (err) {
       console.error(err);
       toast('Could not load saved quizzes for Mock Builder.', 'error');
     } finally {
       setLoading(false);
     }
-  }, [user, toast]);
+  }, [user, prefilterSubject, toast]);
 
   useEffect(() => {
     if (!authLoading && user) loadData();
@@ -96,7 +108,8 @@ export default function MockBuilderPage() {
     const bySubj: Record<Subject, number> = { Biology: 0, Physics: 0, Chemistry: 0 };
     let total = 0;
     for (const b of selectedBundles) {
-      bySubj[b.meta.subject] += b.questions.length;
+      const subj = inferQuizSubject(b.meta);
+      bySubj[subj] += b.questions.length;
       total += b.questions.length;
     }
     return { bySubj, total };
@@ -111,10 +124,10 @@ export default function MockBuilderPage() {
     const buildPool = (subjFilter?: Subject): Array<{ q: MockDeckQuestion; priority: number }> => {
       const list: Array<{ q: MockDeckQuestion; priority: number }> = [];
       for (const b of selectedBundles) {
-        if (subjFilter && b.meta.subject !== subjFilter) continue;
+        const subj = inferQuizSubject(b.meta);
+        if (subjFilter && subj !== subjFilter) continue;
         for (const q of b.questions) {
           const picked = b.progress.answers[q.id];
-          // Lower number = higher priority when Prioritize Unattempted/Wrong is ON
           const priority = !picked ? 0 : picked !== q.answer ? 1 : 2;
           list.push({
             q: {
@@ -124,7 +137,7 @@ export default function MockBuilderPage() {
               qNum: 0,
               sourceQuizId: b.meta.id,
               sourceQuestionId: q.id,
-              sourceSubject: b.meta.subject,
+              sourceSubject: subj,
             },
             priority,
           });
@@ -144,7 +157,6 @@ export default function MockBuilderPage() {
     let mockTitle = title.trim();
 
     if (preset === 'neet720') {
-      // Full NEET 720 Blueprint: 90 Bio + 45 Phy + 45 Chem (auto-scales to available)
       const bio = buildPool('Biology').slice(0, 90).map((x) => x.q);
       const phy = buildPool('Physics').slice(0, 45).map((x) => x.q);
       const chem = buildPool('Chemistry').slice(0, 45).map((x) => x.q);
@@ -187,16 +199,18 @@ export default function MockBuilderPage() {
 
   return (
     <div className="min-h-screen bg-canvas">
-      <TopNav backHref="/" backLabel="Library" />
+      <TopNav backHref="/tests/" backLabel="Tests" />
 
       <main className="mx-auto max-w-5xl space-y-6 px-3 py-6 sm:px-5 sm:py-8">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
-            Custom 720-Mark NEET Mock Test Builder
+            {prefilterSubject
+              ? `${prefilterSubject} Mock Test Builder`
+              : 'Custom 720-Mark NEET Mock Test Builder'}
           </h1>
           <p className="mt-1 text-sm text-ink-secondary">
             Combine saved Biology, Physics, and Chemistry decks into an authentic NTA-style CBT mock
-            test with deferred scoring and subject-wise breakdown.
+            test with deferred scoring and full post-submit Review Mode.
           </p>
         </div>
 
@@ -246,6 +260,7 @@ export default function MockBuilderPage() {
               <div className="space-y-2">
                 {bundles.map((b) => {
                   const checked = selectedIds.has(b.meta.id);
+                  const subj = inferQuizSubject(b.meta);
                   return (
                     <button
                       key={b.meta.id}
@@ -268,7 +283,7 @@ export default function MockBuilderPage() {
                             {b.meta.title}
                           </p>
                           <p className="truncate text-xs text-ink-secondary">
-                            {b.meta.subject} · {b.questions.length} Qs
+                            {subj} · {b.questions.length} Qs
                           </p>
                         </div>
                       </div>
@@ -436,7 +451,7 @@ export default function MockBuilderPage() {
           </div>
         )}
 
-        {/* Recent Mock History */}
+        {/* Recent Mock History with Working Review Button */}
         <section className="space-y-3 border-t border-line pt-6">
           <h2 className="flex items-center gap-2 font-display text-sm font-semibold uppercase tracking-wider text-ink-muted">
             <History className="h-4 w-4" /> Recent Mock Attempts ({history.length})
@@ -454,21 +469,21 @@ export default function MockBuilderPage() {
                   className="rounded-xl border border-line bg-surface p-4"
                 >
                   <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h3 className="font-display text-sm font-semibold text-ink">
+                    <div className="min-w-0">
+                      <h3 className="truncate font-display text-sm font-semibold text-ink">
                         {att.title}
                       </h3>
-                      <p className="mt-0.5 flex items-center gap-2 text-[11px] text-ink-muted">
+                      <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
                         <span>{new Date(att.createdAt).toLocaleDateString()}</span>
                         <span>·</span>
                         <span className="inline-flex items-center gap-1">
-                          <Clock className="h-3 w-3" /> {Math.round(att.timeSpentSec / 60)}m
+                          <Clock className="h-3 w-3" /> {Math.max(1, Math.round(att.timeSpentSec / 60))}m
                         </span>
                         <span>·</span>
                         <span>{att.totalQs} Qs</span>
                       </p>
                     </div>
-                    <div className="text-right">
+                    <div className="shrink-0 text-right">
                       <p className="inline-flex items-center gap-1 font-mono text-lg font-bold text-ink">
                         <Trophy className="h-4 w-4 text-pyq-text" />
                         {att.score}
@@ -479,15 +494,26 @@ export default function MockBuilderPage() {
                       </p>
                     </div>
                   </div>
-                  <div className="mt-3 flex flex-wrap gap-1.5 border-t border-line pt-2.5 text-[11px]">
-                    {att.subjectBreakdown.map((sb) => (
-                      <span
-                        key={sb.subject}
-                        className="rounded border border-line bg-canvas px-2 py-0.5 font-mono text-ink-secondary"
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5 text-[11px]">
+                    <div className="flex flex-wrap gap-1.5">
+                      {att.subjectBreakdown.map((sb) => (
+                        <span
+                          key={sb.subject}
+                          className="rounded border border-line bg-canvas px-2 py-0.5 font-mono text-ink-secondary"
+                        >
+                          {sb.subject}: <strong className="text-ink">{sb.score}</strong> ({sb.correct}✓/{sb.wrong}✗)
+                        </span>
+                      ))}
+                    </div>
+                    {att.deckId ? (
+                      <Link
+                        href={`/quiz/?mockId=${encodeURIComponent(att.deckId)}&review=${encodeURIComponent(att.id)}`}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-accent/35 bg-accent-soft px-2.5 py-1 text-xs font-semibold text-accent hover:opacity-90"
                       >
-                        {sb.subject}: <strong className="text-ink">{sb.score}</strong> ({sb.correct}✓/{sb.wrong}✗)
-                      </span>
-                    ))}
+                        <Eye className="h-3.5 w-3.5" />
+                        Review
+                      </Link>
+                    ) : null}
                   </div>
                 </article>
               ))}
@@ -496,5 +522,19 @@ export default function MockBuilderPage() {
         </section>
       </main>
     </div>
+  );
+}
+
+export default function MockBuilderPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-canvas text-sm text-ink-secondary">
+          Loading Mock Test Builder...
+        </div>
+      }
+    >
+      <MockBuilderInner />
+    </Suspense>
   );
 }

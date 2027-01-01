@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { Suspense, useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
   FileUp,
   KeyRound,
@@ -23,6 +23,10 @@ import {
 } from '@/lib/pdf';
 import { parseAnswerKeyText } from '@/lib/answer-key';
 import { parsePdfBatchWithRetry, type ParsedPagePayload } from '@/lib/gemini';
+import { buildKeyPoolFromSettings } from '@/lib/aiClient';
+import { formatFriendlyAiError } from '@/lib/aiRouter';
+import { detectSubjectFromText } from '@/lib/subject-detect';
+import { runThreeWayVerification } from '@/lib/verify-three-way';
 import {
   buildQuizMetaFromQuestions,
   deleteUploadResume,
@@ -40,19 +44,59 @@ import type {
   UploadResumeDraft,
 } from '@/types/quiz';
 
+const SUBJECT_OPTIONS: Array<{
+  id: Subject;
+  label: string;
+  activeClass: string;
+  dotClass: string;
+}> = [
+  {
+    id: 'Biology',
+    label: 'Biology',
+    activeClass:
+      'border-emerald-500 bg-emerald-50 text-emerald-800 dark:border-emerald-500/80 dark:bg-emerald-950/60 dark:text-emerald-200',
+    dotClass: 'bg-emerald-500',
+  },
+  {
+    id: 'Physics',
+    label: 'Physics',
+    activeClass:
+      'border-cyan-500 bg-cyan-50 text-cyan-800 dark:border-cyan-500/80 dark:bg-cyan-950/60 dark:text-cyan-200',
+    dotClass: 'bg-cyan-500',
+  },
+  {
+    id: 'Chemistry',
+    label: 'Chemistry',
+    activeClass:
+      'border-amber-500 bg-amber-50 text-amber-800 dark:border-amber-500/80 dark:bg-amber-950/60 dark:text-amber-200',
+    dotClass: 'bg-amber-500',
+  },
+];
+
 function makeResumeKey(fileName: string, fileSize: number, fromPage: number, toPage: number) {
   return `${fileName}_${fileSize}_${fromPage}_${toPage}`;
 }
 
-export default function UploadStudioPage() {
+function UploadStudioInner() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const querySubjectParam = searchParams.get('subject');
+  const querySubject: Subject | null =
+    querySubjectParam === 'Biology' ||
+    querySubjectParam === 'Physics' ||
+    querySubjectParam === 'Chemistry'
+      ? querySubjectParam
+      : null;
+
   const { user, settings, setSettingsOpen, toast, enterLocalMode } = useApp();
 
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [answerKeyFile, setAnswerKeyFile] = useState<File | null>(null);
   const [answerKeyPaste, setAnswerKeyPaste] = useState('');
   const [title, setTitle] = useState('');
-  const [subject, setSubject] = useState<Subject>('Biology');
+  const [subject, setSubject] = useState<Subject>(querySubject ?? 'Biology');
+  const [subjectAutoSuggested, setSubjectAutoSuggested] = useState(false);
+  const [subjectManuallyPicked, setSubjectManuallyPicked] = useState(Boolean(querySubject));
   const [mode, setMode] = useState<QuizMode>('structured');
   const [batchSize, setBatchSize] = useState<number>(3);
   const [pageStart, setPageStart] = useState<string>('1');
@@ -87,11 +131,31 @@ export default function UploadStudioPage() {
     if (!title.trim()) {
       setTitle(file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim());
     }
+    let detectedFromName = detectSubjectFromText(file.name);
+    if (!subjectManuallyPicked && detectedFromName.confidence === 'high') {
+      setSubject(detectedFromName.subject);
+      setSubjectAutoSuggested(true);
+    }
     try {
       const doc = await loadPdfDocument(file);
       setTotalPdfPages(doc.numPages);
       setPageStart('1');
       setPageEnd(String(doc.numPages));
+
+      if (!subjectManuallyPicked && detectedFromName.confidence !== 'high') {
+        try {
+          const p1 = await doc.getPage(1);
+          const textContent = await p1.getTextContent();
+          const p1Text = textContent.items
+            .map((item) => ('str' in item ? item.str : ''))
+            .join(' ');
+          detectedFromName = detectSubjectFromText(`${file.name} ${p1Text}`);
+          setSubject(detectedFromName.subject);
+          setSubjectAutoSuggested(true);
+        } catch {
+          // ignore text peek failure on scanned PDFs
+        }
+      }
 
       // Auto-check for matching resume draft
       const key = makeResumeKey(file.name, file.size, 1, doc.numPages);
@@ -100,6 +164,7 @@ export default function UploadStudioPage() {
         setPendingResume(match);
         setTitle(match.title);
         setSubject(match.subject);
+        setSubjectAutoSuggested(false);
         setAnswerKeyPaste(match.answerKeyPaste);
         setBatchSize(match.batchSize);
         toast(`Found saved progress — ready to resume from page ${match.nextPage}.`, 'info');
@@ -345,6 +410,20 @@ export default function UploadStudioPage() {
         }));
       }
 
+      let verifySummaryToast = `Extracted ${questions.length} question${questions.length === 1 ? '' : 's'} — review before locking in.`;
+      if (mode === 'structured' || resumeFrom) {
+        setStatusMessage('Running 3-way question & answer key verification...');
+        const verified = await runThreeWayVerification({
+          questions,
+          subject: effectiveSubject,
+          pool: buildKeyPoolFromSettings(settings),
+          rawAnswerKeyText: keyHintText,
+          onProgress: (msg) => setStatusMessage(msg),
+        });
+        questions = verified.questions;
+        verifySummaryToast = `Verified: ${verified.verifiedCount}/${questions.length} (3/3) • Needs Review: ${verified.needsReviewCount}`;
+      }
+
       setStatusMessage('Caching PDF pages for drag-to-crop Verification Studio...');
       await saveDraftPages(quizId, renderedPages);
 
@@ -368,15 +447,11 @@ export default function UploadStudioPage() {
       }
 
       setProgressPct(100);
-      toast(
-        `Extracted ${questions.length} question${questions.length === 1 ? '' : 's'} — review before locking in.`,
-        'success',
-      );
+      toast(verifySummaryToast, 'success');
       router.push(`/verify/?id=${encodeURIComponent(quizId)}`);
     } catch (err) {
       console.error(err);
-      const message = err instanceof Error ? err.message : 'PDF ingestion failed.';
-      setErrorMsg(message);
+      setErrorMsg(formatFriendlyAiError(err));
     } finally {
       setProcessing(false);
     }
@@ -555,23 +630,47 @@ export default function UploadStudioPage() {
               />
             </div>
 
-            <div className="space-y-1.5">
-              <label htmlFor="quiz-subject" className="block text-sm font-medium text-ink">
-                Subject
-              </label>
-              <select
-                id="quiz-subject"
-                value={subject}
-                onChange={(e) => setSubject(e.target.value as Subject)}
-                className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
-              >
-                <option value="Biology">Biology</option>
-                <option value="Physics">Physics</option>
-                <option value="Chemistry">Chemistry</option>
-              </select>
+            <div className="space-y-1.5 sm:col-span-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="block text-sm font-medium text-ink">
+                  Subject Folder <span className="text-wrong-text">*</span>
+                </span>
+                {subjectAutoSuggested ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent-soft px-2 py-0.5 text-[11px] font-semibold text-accent">
+                    <Sparkles className="h-3 w-3" /> Auto-suggested
+                  </span>
+                ) : null}
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {SUBJECT_OPTIONS.map((opt) => {
+                  const active = subject === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setSubject(opt.id);
+                        setSubjectManuallyPicked(true);
+                        setSubjectAutoSuggested(false);
+                      }}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-semibold transition sm:text-sm ${
+                        active
+                          ? opt.activeClass
+                          : 'border-line bg-canvas text-ink-secondary hover:bg-subtle hover:text-ink'
+                      }`}
+                    >
+                      <span
+                        className={`h-2 w-2 rounded-full ${active ? opt.dotClass : 'bg-ink-muted/50'}`}
+                        aria-hidden="true"
+                      />
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-3 gap-2 sm:col-span-2">
               <div className="space-y-1.5">
                 <label htmlFor="pg-start" className="block text-xs font-medium text-ink-secondary">
                   From Pg
@@ -700,5 +799,19 @@ export default function UploadStudioPage() {
         </form>
       </main>
     </div>
+  );
+}
+
+export default function UploadStudioPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-canvas text-sm text-ink-secondary">
+          Loading Upload Studio...
+        </div>
+      }
+    >
+      <UploadStudioInner />
+    </Suspense>
   );
 }

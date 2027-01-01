@@ -463,6 +463,57 @@ function VerifyStudioInner() {
               </button>
             </div>
 
+            {/* 3-Way Verification Status & Conflict Resolution */}
+            {activeQuestion.verificationStatus === 'verified' ? (
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-correct-border bg-correct-bg px-2.5 py-1 text-xs font-semibold text-correct-text">
+                <CheckCircle2 className="h-3.5 w-3.5" /> 3/3 Verified ✓
+              </div>
+            ) : activeQuestion.verificationStatus === 'needs_review' ? (
+              <div className="flex flex-col gap-2 rounded-lg border border-pyq-border bg-pyq-bg p-3 text-xs text-pyq-text sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="font-semibold">
+                    Check Key ⚠{' '}
+                    {activeQuestion.aiSuggestedKey
+                      ? `— PDF Key (${activeQuestion.pdfKey ?? activeQuestion.answer}) vs AI (${activeQuestion.aiSuggestedKey})`
+                      : ''}
+                  </p>
+                  {activeQuestion.mismatchReason ? (
+                    <p className="mt-0.5 text-ink">{activeQuestion.mismatchReason}</p>
+                  ) : null}
+                </div>
+                {activeQuestion.aiSuggestedKey ? (
+                  <div className="flex shrink-0 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateQuestion(activeQuestion.id, {
+                          answer: activeQuestion.pdfKey ?? activeQuestion.answer,
+                          verificationStatus: 'verified',
+                          mismatchReason: undefined,
+                        })
+                      }
+                      className="rounded-md border border-pyq-border bg-surface px-2.5 py-1 font-semibold text-ink hover:bg-subtle"
+                    >
+                      Keep PDF Key
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateQuestion(activeQuestion.id, {
+                          answer: activeQuestion.aiSuggestedKey!,
+                          verificationStatus: 'verified',
+                          mismatchReason: undefined,
+                        })
+                      }
+                      className="rounded-md bg-accent px-2.5 py-1 font-semibold text-white hover:bg-accent-hover"
+                    >
+                      Use AI Key
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
             {/* Flagged issues for this question */}
             {activeEntry && activeEntry.issues.length > 0 ? (
               <div className="space-y-1 rounded-lg border border-pyq-border bg-pyq-bg p-3 text-xs text-pyq-text">

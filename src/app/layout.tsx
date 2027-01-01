@@ -10,7 +10,6 @@ export const metadata: Metadata = {
   title: 'NEETSlide Studio — Personal PDF-to-PPT Quiz Workspace',
   description:
     'Convert NEET coaching PDFs, DPPs, and PYQ sheets into distraction-free interactive PPT-style quizzes with +4/-1 marking, NCERT explanations, Hinglish AI tutor, and negative-marking analytics.',
-  manifest: publicAssetPath('/manifest.json'),
   appleWebApp: {
     capable: true,
     statusBarStyle: 'default',
@@ -24,14 +23,20 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  themeColor: '#059669',
+  themeColor: '#10b981',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
+        <link
+          rel="manifest"
+          href={publicAssetPath('/manifest.webmanifest')}
+          crossOrigin="use-credentials"
+        />
         <link rel="apple-touch-icon" href={publicAssetPath('/icons/icon-192.png')} />
+        <meta name="theme-color" content="#10b981" />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link

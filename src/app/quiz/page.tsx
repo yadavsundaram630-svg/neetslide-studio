@@ -25,21 +25,25 @@ import {
   Flag,
   Send,
   ShieldCheck,
+  AlertTriangle,
 } from 'lucide-react';
 import { TopNav } from '@/components/TopNav';
 import { FormattedQuestion } from '@/components/FormattedQuestion';
 import { FormattedStem } from '@/components/FormattedStem';
 import { VoiceReadAloud } from '@/components/VoiceReadAloud';
 import { ConfirmModal } from '@/components/ConfirmModal';
+import { MockResultReview } from '@/components/MockResultReview';
 import { useApp } from '@/components/AppProvider';
 import { playCorrectSound, playWrongSound } from '@/lib/audio';
 import { explainInHinglishWithFallback, type AiRouteMeta } from '@/lib/gemini';
 import { buildKeyPoolFromSettings } from '@/lib/aiClient';
+import { formatFriendlyAiError } from '@/lib/aiRouter';
 import {
   computeQuizStats,
   getFullQuiz,
   getMockDeck,
   listMistakes,
+  listMockAttempts,
   mistakeDocId,
   recordDailyAnswer,
   recordMistakeCorrectReview,
@@ -81,6 +85,7 @@ function QuizPlayerInner() {
   const searchParams = useSearchParams();
   const quizId = searchParams.get('id') || '';
   const mockId = searchParams.get('mockId') || '';
+  const reviewAttemptId = searchParams.get('review') || '';
   const initialFilter = (searchParams.get('filter') as StatusFilter) || 'all';
   const isMistakesMode = searchParams.get('source') === 'mistakes';
 
@@ -189,18 +194,24 @@ function QuizPlayerInner() {
               verified: true,
             });
             setQuestions(mappedQs);
+            let loadedAttempt: MockAttemptRecord | null = null;
+            if (reviewAttemptId) {
+              const allAttempts = await listMockAttempts(user).catch(() => []);
+              loadedAttempt = allAttempts.find((a) => a.id === reviewAttemptId) ?? null;
+            }
             setProgress({
               quizId: mockDeck.id,
-              answers: {},
+              answers: loadedAttempt?.answers ? { ...loadedAttempt.answers } : {},
               bookmarks: {},
               markedForReview: {},
-              timeSpentSec: 0,
+              timeSpentSec: loadedAttempt?.timeSpentSec ?? 0,
               lastIndex: 0,
               updatedAt: Date.now(),
-              examMode: mockDeck.examMode,
+              examMode: loadedAttempt ? true : mockDeck.examMode,
             });
-            setExamMode(Boolean(mockDeck.examMode));
-            setSubmitted(false);
+            setLastMockResult(loadedAttempt);
+            setExamMode(loadedAttempt ? true : Boolean(mockDeck.examMode));
+            setSubmitted(Boolean(loadedAttempt));
             setTimerMode(mockDeck.examMode || mockDeck.durationMinutes > 0 ? 'full' : 'practice');
             setFullRemaining(Math.max(mockDeck.durationMinutes * 60, 60));
             setSlideIdx(0);
@@ -242,7 +253,7 @@ function QuizPlayerInner() {
         setLoading(false);
       }
     })();
-  }, [user, authLoading, quizId, mockId, initialFilter, isMistakesMode, toast]);
+  }, [user, authLoading, quizId, mockId, reviewAttemptId, initialFilter, isMistakesMode, toast]);
 
   const deck = useMemo(() => {
     const answers = progress?.answers ?? {};
@@ -510,9 +521,13 @@ function QuizPlayerInner() {
       subjMap.set(s, item);
     }
 
+    const uniqueSubjects = Array.from(new Set(questions.map((q) => q.sourceSubject)));
     const attempt: MockAttemptRecord = {
       id: `mock-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       title: meta.title,
+      subject: uniqueSubjects.length === 1 ? uniqueSubjects[0] : 'Mixed',
+      deckId: mockId || meta.id,
+      answers: { ...answers },
       totalQs: questions.length,
       score: finalStats.score,
       maxScore,
@@ -575,12 +590,12 @@ function QuizPlayerInner() {
     }
   };
 
-  const handleExplainHinglish = async () => {
+  const handleExplainHinglish = async (forceRetry = false) => {
     if (!user || !currentQ) return;
     setHinglishError('');
 
     // Smart cache hit: zero API call!
-    if (currentQ.hinglishExplanation) {
+    if (!forceRetry && currentQ.hinglishExplanation) {
       setHinglishOpen((v) => !v);
       return;
     }
@@ -618,11 +633,35 @@ function QuizPlayerInner() {
       ).catch(() => {});
       toast('Saved Hinglish explanation & trick for instant future reuse.', 'success');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not load Hinglish explanation.';
-      setHinglishError(msg);
+      setHinglishError(formatFriendlyAiError(err, { hinglish: true }));
     } finally {
       setHinglishLoading(false);
     }
+  };
+
+  const handleResolveQuestionKey = async (useAi: boolean) => {
+    if (!user || !currentQ) return;
+    const chosenKey = (useAi ? currentQ.aiSuggestedKey : currentQ.pdfKey) ?? currentQ.answer;
+    const patch: Partial<QuizQuestion> = {
+      answer: chosenKey as OptionNumber,
+      verificationStatus: 'verified',
+      mismatchReason: '',
+    };
+    setQuestions((prev) =>
+      prev.map((q) => (q.id === currentQ.id ? { ...q, ...patch } : q)),
+    );
+    await updateQuestionCacheFields(
+      user,
+      currentQ.sourceQuizId,
+      currentQ.sourceQuestionId,
+      patch,
+    ).catch(() => {});
+    toast(
+      useAi
+        ? `Updated to AI suggested Option (${chosenKey}).`
+        : `Kept official PDF Key Option (${chosenKey}).`,
+      'success',
+    );
   };
 
   const handleToggleBookmark = useCallback(() => {
@@ -743,6 +782,25 @@ function QuizPlayerInner() {
             Back to Library
           </Link>
         </div>
+      </div>
+    );
+  }
+
+  // Dedicated post-submit Scorecard & Read-Only Review Mode (hides active test card completely)
+  if (examMode && submitted && lastMockResult) {
+    return (
+      <div className="flex min-h-screen flex-col bg-canvas">
+        <TopNav backHref="/tests/" backLabel="Tests" />
+        <MockResultReview
+          title={meta.title}
+          attempt={lastMockResult}
+          questions={questions}
+          answers={progress.answers}
+          initialOpenReview={Boolean(reviewAttemptId)}
+          onUpdateQuestion={(id, patch) =>
+            setQuestions((prev) => prev.map((q) => (q.id === id ? { ...q, ...patch } : q)))
+          }
+        />
       </div>
     );
   }
@@ -1092,6 +1150,16 @@ function QuizPlayerInner() {
                         #{currentQ.code}
                       </span>
                     ) : null}
+
+                    {currentQ.verificationStatus === 'verified' ? (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-correct-border bg-correct-bg px-2 py-0.5 text-[11px] font-semibold text-correct-text">
+                        <ShieldCheck className="h-3 w-3" /> 3/3 Verified ✓
+                      </span>
+                    ) : currentQ.verificationStatus === 'needs_review' ? (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-pyq-border bg-pyq-bg px-2 py-0.5 text-[11px] font-semibold text-pyq-text">
+                        <AlertTriangle className="h-3 w-3" /> Check Key ⚠
+                      </span>
+                    ) : null}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1139,6 +1207,39 @@ function QuizPlayerInner() {
                     </button>
                   </div>
                 </div>
+
+                {/* 3-Way Key Conflict Resolution Bar (only shown after answer reveal or non-exam practice) */}
+                {(!examMode || submitted) &&
+                currentQ.verificationStatus === 'needs_review' &&
+                currentQ.aiSuggestedKey ? (
+                  <div className="mb-4 flex flex-col gap-2 rounded-xl border border-pyq-border bg-pyq-bg p-3 text-xs text-pyq-text sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <p className="font-semibold">
+                        PDF Key ({currentQ.pdfKey ?? currentQ.answer}) vs AI Suggested (
+                        {currentQ.aiSuggestedKey})
+                      </p>
+                      {currentQ.mismatchReason ? (
+                        <p className="mt-0.5 text-ink">{currentQ.mismatchReason}</p>
+                      ) : null}
+                    </div>
+                    <div className="flex shrink-0 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleResolveQuestionKey(false)}
+                        className="rounded-md border border-pyq-border bg-surface px-2.5 py-1 font-semibold text-ink hover:bg-subtle"
+                      >
+                        Keep PDF Key
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleResolveQuestionKey(true)}
+                        className="rounded-md bg-accent px-2.5 py-1 font-semibold text-white hover:bg-accent-hover"
+                      >
+                        Use AI Key
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
 
                 {/* Question Body with KaTeX + Trap-Word Highlighter */}
                 <div className="mb-5">
@@ -1298,7 +1399,7 @@ function QuizPlayerInner() {
                       <button
                         type="button"
                         disabled={hinglishLoading}
-                        onClick={handleExplainHinglish}
+                        onClick={() => handleExplainHinglish(false)}
                         className="inline-flex items-center gap-1.5 rounded-lg border border-accent/35 bg-accent-soft px-3.5 py-2 text-xs font-semibold text-accent transition hover:opacity-90 disabled:opacity-60"
                       >
                         {hinglishLoading ? (
@@ -1354,7 +1455,16 @@ function QuizPlayerInner() {
                             Generating simple Hinglish explanation & memory trick...
                           </p>
                         ) : hinglishError ? (
-                          <p className="text-xs text-wrong-text">{hinglishError}</p>
+                          <div className="flex flex-col gap-2 text-xs sm:flex-row sm:items-center sm:justify-between">
+                            <p className="font-medium text-wrong-text">{hinglishError}</p>
+                            <button
+                              type="button"
+                              onClick={() => handleExplainHinglish(true)}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-accent px-3 py-1.5 font-semibold text-white hover:bg-accent-hover"
+                            >
+                              <RotateCcw className="h-3 w-3" /> Retry
+                            </button>
+                          </div>
                         ) : (
                           <div className="space-y-2.5">
                             <p className="text-[14.5px] leading-[1.65] text-ink">

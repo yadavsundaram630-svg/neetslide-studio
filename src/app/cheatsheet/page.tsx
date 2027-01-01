@@ -9,7 +9,7 @@ import { FormattedStem } from '@/components/FormattedStem';
 import { useApp } from '@/components/AppProvider';
 import { buildKeyPoolFromSettings, generateCheatSheetWithFallback } from '@/lib/aiClient';
 import { getCheatSheet, getFullQuiz, saveCheatSheet } from '@/lib/storage';
-import type { AiRouteMeta } from '@/lib/aiRouter';
+import { formatFriendlyAiError, type AiRouteMeta } from '@/lib/aiRouter';
 import type { CheatSheetRecord } from '@/types/quiz';
 
 function CheatSheetInner() {
@@ -79,8 +79,7 @@ function CheatSheetInner() {
       await saveCheatSheet(user, record).catch(() => {});
       toast('1-page Cheat Sheet saved for instant printing.', 'success');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to generate cheat sheet.';
-      setErrorMsg(msg);
+      setErrorMsg(formatFriendlyAiError(err));
     } finally {
       setLoading(false);
       setGenerating(false);

@@ -155,18 +155,22 @@ function buildSlots(pool: AiKeyPool, task: AiTaskKind): SlotDef[] {
   return slots;
 }
 
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function extractHttpStatus(err: unknown): number | undefined {
   if (!err || typeof err !== 'object') return undefined;
   const e = err as { status?: number; code?: number | string; message?: string };
   if (typeof e.status === 'number') return e.status;
   if (typeof e.code === 'number') return e.code;
-  const m = (e.message || '').match(/\b(401|403|404|429|500|502|503|504)\b/);
+  const m = (e.message || '').match(/\b(401|403|404|408|429|500|502|503|504)\b/);
   return m ? Number(m[1]) : undefined;
 }
 
-function isRetryableFailoverError(err: unknown): boolean {
+function isTransientBusyError(err: unknown): boolean {
   const status = extractHttpStatus(err);
-  if (status && [401, 403, 404, 429, 500, 502, 503, 504].includes(status)) return true;
+  if (status && [408, 429, 500, 502, 503, 504].includes(status)) return true;
   const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
   return (
     msg.includes('timeout') ||
@@ -176,11 +180,78 @@ function isRetryableFailoverError(err: unknown): boolean {
     msg.includes('resource_exhausted') ||
     msg.includes('overloaded') ||
     msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('fetch failed') ||
+    msg.includes('network')
+  );
+}
+
+function isModelUnavailableOrNotFoundError(err: unknown): boolean {
+  const status = extractHttpStatus(err);
+  if (status === 404 || status === 503) return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes('not found') ||
+    msg.includes('no longer available') ||
+    msg.includes('not supported') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded')
+  );
+}
+
+function isRetryableFailoverError(err: unknown): boolean {
+  const status = extractHttpStatus(err);
+  if (status && [401, 403, 404, 408, 429, 500, 502, 503, 504].includes(status)) return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    isTransientBusyError(err) ||
     msg.includes('no longer available') ||
     msg.includes('not found') ||
     msg.includes('api key not valid') ||
     msg.includes('invalid api key')
   );
+}
+
+/**
+ * Strips raw JSON API errors like {"error":{"code":503,...}} into crisp user-friendly messages.
+ */
+export function formatFriendlyAiError(
+  err: unknown,
+  options?: { hinglish?: boolean },
+): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const lower = raw.toLowerCase();
+  const status = extractHttpStatus(err);
+
+  if (
+    status === 503 ||
+    status === 429 ||
+    status === 504 ||
+    status === 408 ||
+    lower.includes('unavailable') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('rate limit')
+  ) {
+    return options?.hinglish
+      ? 'AI server abhi thoda busy hai (high demand). 5 second baad Retry dabao.'
+      : 'AI server is temporarily busy (high demand). Please wait a few seconds and retry.';
+  }
+
+  if (status === 401 || status === 403 || lower.includes('api key not valid') || lower.includes('invalid api key')) {
+    return 'API key invalid or unauthorized. Please check your keys in Studio Settings.';
+  }
+
+  // Never dump raw JSON blobs to the UI
+  if (raw.trim().startsWith('{') || raw.includes('"error":')) {
+    return options?.hinglish
+      ? 'AI server abhi thoda busy hai (high demand). 5 second baad Retry dabao.'
+      : 'AI request could not be completed right now. Please try again shortly.';
+  }
+
+  return raw || 'AI request failed. Please try again.';
 }
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs = ATTEMPT_TIMEOUT_MS): Promise<T> {
@@ -206,6 +277,7 @@ async function callGeminiSlot(params: {
   responseSchema?: Record<string, unknown>;
   temperature: number;
   timeoutMs: number;
+  backoffOnBusy?: boolean;
 }): Promise<{ text: string; modelUsed: string }> {
   const ai = new GoogleGenAI({ apiKey: params.apiKey });
   const candidates = Array.from(
@@ -218,35 +290,44 @@ async function callGeminiSlot(params: {
   );
 
   let lastErr: unknown;
+  const backoffDelays = params.backoffOnBusy ? [1500, 3000] : [];
+
   for (let i = 0; i < candidates.length; i++) {
     const model = candidates[i];
-    try {
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model,
-          contents: [{ role: 'user', parts: params.parts }],
-          config: {
-            responseMimeType: 'application/json',
-            ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
-            temperature: params.temperature,
-          },
-        }),
-        params.timeoutMs,
-      );
-      return { text: response.text || '{}', modelUsed: model };
-    } catch (err) {
-      lastErr = err;
-      const status = extractHttpStatus(err);
-      const msg = err instanceof Error ? err.message.toLowerCase() : '';
-      const is404 =
-        status === 404 ||
-        msg.includes('not found') ||
-        msg.includes('no longer available') ||
-        msg.includes('not supported');
-      if (is404 && i < candidates.length - 1) {
-        continue;
+    // Retry the preferred model with short backoff (1.5s, 3s) before falling back to alternate Gemini models
+    const maxTries = i === 0 ? 1 + backoffDelays.length : 1;
+
+    for (let t = 0; t < maxTries; t++) {
+      try {
+        const response = await withTimeout(
+          ai.models.generateContent({
+            model,
+            contents: [{ role: 'user', parts: params.parts }],
+            config: {
+              responseMimeType: 'application/json',
+              ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
+              temperature: params.temperature,
+            },
+          }),
+          params.timeoutMs,
+        );
+        return { text: response.text || '{}', modelUsed: model };
+      } catch (err) {
+        lastErr = err;
+        const status = extractHttpStatus(err);
+        if (status === 401 || status === 403) {
+          throw err;
+        }
+        if (t < maxTries - 1 && isTransientBusyError(err)) {
+          await sleepMs(backoffDelays[t]);
+          continue;
+        }
+        if (isModelUnavailableOrNotFoundError(err) && i < candidates.length - 1) {
+          // Try next fallback Gemini model (gemini-2.5-flash-lite -> gemini-2.0-flash) on same key
+          break;
+        }
+        throw err;
       }
-      throw err;
     }
   }
   throw lastErr ?? new Error('Gemini request failed');
@@ -385,6 +466,7 @@ export async function routeAiJson<T>(params: {
             responseSchema: params.responseSchema,
             temperature,
             timeoutMs,
+            backoffOnBusy: params.task === 'text',
           });
         } else if (slot.provider === 'groq') {
           raw = await callOpenAiCompatibleSlot({
