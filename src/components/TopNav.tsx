@@ -42,7 +42,11 @@ export function TopNav({ backHref, backLabel, rightSlot }: TopNavProps) {
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent text-white">
               <BookOpenCheck className="h-4 w-4" />
             </span>
-            <span className="whitespace-nowrap font-display text-sm font-semibold tracking-tight text-ink sm:text-[15px]">
+            <span
+              className={`whitespace-nowrap font-display text-sm font-semibold tracking-tight text-ink sm:text-[15px] ${
+                backHref ? 'hidden sm:inline' : ''
+              }`}
+            >
               NEETSlide<span className="hidden text-accent sm:inline"> Studio</span>
             </span>
           </Link>
