@@ -1,3 +1,4 @@
+import { DEFAULT_GEMINI_MODEL } from '@/lib/gemini-models';
 import type { AppSettings, FirebaseUserConfig } from '@/types/quiz';
 
 const SETTINGS_KEY = 'neetslide_studio_settings_v1';
@@ -6,6 +7,7 @@ const LOCAL_USER_KEY = 'neetslide_studio_local_session_v1';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   geminiApiKey: '',
+  geminiModel: DEFAULT_GEMINI_MODEL,
   firebaseConfig: undefined,
   soundEnabled: true,
   confettiEnabled: true,

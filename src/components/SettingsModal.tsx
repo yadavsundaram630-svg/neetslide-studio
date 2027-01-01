@@ -4,12 +4,14 @@ import React, { useEffect, useState } from 'react';
 import { X, KeyRound, Cloud, Volume2, Sparkles, Check, AlertCircle } from 'lucide-react';
 import { useApp } from '@/components/AppProvider';
 import { getEnvFirebaseConfig } from '@/lib/settings';
+import { DEFAULT_GEMINI_MODEL, GEMINI_FALLBACK_MODELS, normalizeGeminiModel } from '@/lib/gemini-models';
 import type { FirebaseUserConfig, TimerMode } from '@/types/quiz';
 
 export function SettingsModal() {
   const { settings, updateSettings, settingsOpen, setSettingsOpen, toast } = useApp();
 
   const [geminiApiKey, setGeminiApiKey] = useState(settings.geminiApiKey);
+  const [geminiModel, setGeminiModel] = useState(settings.geminiModel || DEFAULT_GEMINI_MODEL);
   const [soundEnabled, setSoundEnabled] = useState(settings.soundEnabled);
   const [confettiEnabled, setConfettiEnabled] = useState(settings.confettiEnabled);
   const [defaultTimerMode, setDefaultTimerMode] = useState<TimerMode>(settings.defaultTimerMode);
@@ -21,6 +23,7 @@ export function SettingsModal() {
   useEffect(() => {
     if (settingsOpen) {
       setGeminiApiKey(settings.geminiApiKey);
+      setGeminiModel(settings.geminiModel || DEFAULT_GEMINI_MODEL);
       setSoundEnabled(settings.soundEnabled);
       setConfettiEnabled(settings.confettiEnabled);
       setDefaultTimerMode(settings.defaultTimerMode);
@@ -61,6 +64,7 @@ export function SettingsModal() {
 
     updateSettings({
       geminiApiKey: geminiApiKey.trim(),
+      geminiModel: normalizeGeminiModel(geminiModel) || DEFAULT_GEMINI_MODEL,
       firebaseConfig: parsedFb,
       soundEnabled,
       confettiEnabled,
@@ -120,11 +124,38 @@ export function SettingsModal() {
               className="w-full rounded-lg border border-line bg-canvas px-3 py-2 font-mono text-xs text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none"
             />
             <p className="text-xs text-ink-secondary">
-              Used with <span className="font-mono text-[11px]">gemini-2.5-flash</span> for smart
-              PDF question extraction. Required on static hosting (GitHub Pages / Netlify); optional
-              locally if <span className="font-mono text-[11px]">GEMINI_API_KEY</span> is set in{' '}
+              Used for smart PDF question extraction. Required on static hosting (GitHub Pages /
+              Netlify); optional locally if{' '}
+              <span className="font-mono text-[11px]">GEMINI_API_KEY</span> is set in{' '}
               <span className="font-mono text-[11px]">.env.local</span>.
             </p>
+            <div className="space-y-1.5 pt-1">
+              <label
+                htmlFor="gemini-model-input"
+                className="block text-xs font-medium text-ink-secondary"
+              >
+                Gemini Model (pick or type any model ID)
+              </label>
+              <input
+                id="gemini-model-input"
+                type="text"
+                list="gemini-model-options"
+                value={geminiModel}
+                onChange={(e) => setGeminiModel(e.target.value)}
+                placeholder={DEFAULT_GEMINI_MODEL}
+                className="w-full rounded-lg border border-line bg-canvas px-3 py-1.5 font-mono text-xs text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none"
+              />
+              <datalist id="gemini-model-options">
+                {GEMINI_FALLBACK_MODELS.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+              <p className="text-[11px] text-ink-muted">
+                Default: <span className="font-mono">{DEFAULT_GEMINI_MODEL}</span>. Automatically
+                falls back to <span className="font-mono">gemini-2.5-flash-lite</span> /{' '}
+                <span className="font-mono">gemini-2.0-flash</span> on 404 model-not-found errors.
+              </p>
+            </div>
           </section>
 
           {/* Preferences */}

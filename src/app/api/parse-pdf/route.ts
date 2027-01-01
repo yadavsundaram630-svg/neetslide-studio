@@ -2,9 +2,11 @@ import { NextResponse } from 'next/server';
 import { GoogleGenAI } from '@google/genai';
 import {
   buildNeetParsePrompt,
+  generateContentWithModelFallback,
   NEET_PARSE_RESPONSE_SCHEMA,
   type ParsedPagePayload,
 } from '@/lib/gemini';
+import { isModelNotFoundError } from '@/lib/gemini-models';
 import type { Subject } from '@/types/quiz';
 
 export const maxDuration = 60;
@@ -12,6 +14,7 @@ export const maxDuration = 60;
 export async function POST(req: Request) {
   try {
     const headerKey = req.headers.get('x-gemini-api-key')?.trim();
+    const headerModel = req.headers.get('x-gemini-model')?.trim();
     const apiKey = process.env.GEMINI_API_KEY?.trim() || headerKey;
 
     if (!apiKey) {
@@ -28,6 +31,7 @@ export async function POST(req: Request) {
       subject: Subject;
       pages: ParsedPagePayload[];
       answerKeyHint?: string;
+      model?: string;
     };
 
     if (!body?.pages || !Array.isArray(body.pages) || body.pages.length === 0) {
@@ -52,8 +56,8 @@ export async function POST(req: Request) {
       parts.push({ inlineData: { mimeType: m[1], data: m[2] } });
     }
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
+    const { response, modelUsed } = await generateContentWithModelFallback(ai, {
+      preferredModel: body.model || headerModel,
       contents: [{ role: 'user', parts }],
       config: {
         responseMimeType: 'application/json',
@@ -64,10 +68,11 @@ export async function POST(req: Request) {
 
     const text = response.text || '{"questions":[]}';
     const parsed = JSON.parse(text);
-    return NextResponse.json(parsed);
+    return NextResponse.json({ ...parsed, modelUsed });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Failed to parse PDF pages with Gemini';
     const is429 = /429|quota|rate|resource_exhausted/i.test(message);
-    return NextResponse.json({ error: message }, { status: is429 ? 429 : 500 });
+    const status = is429 ? 429 : isModelNotFoundError(err) ? 404 : 500;
+    return NextResponse.json({ error: message }, { status });
   }
 }

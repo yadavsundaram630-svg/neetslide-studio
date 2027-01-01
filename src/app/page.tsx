@@ -312,7 +312,7 @@ export default function DashboardPage() {
                 Upload New Coaching PDF / DPP / PYQ Sheet
               </h2>
               <p className="mt-0.5 text-xs text-ink-secondary sm:text-sm">
-                Smart Gemini 2.5 Flash extraction with NCERT explanations, or Image/OMR mode for
+                Smart Gemini 3.5 Flash Lite extraction with NCERT explanations, or Image/OMR mode for
                 scanned & diagram-heavy Physics/Chemistry sheets.
               </p>
             </div>

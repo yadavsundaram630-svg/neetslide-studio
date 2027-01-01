@@ -156,8 +156,9 @@ export default function UploadStudioPage() {
         });
         setProgressPct(92);
       } else {
-        // Smart Structured Quiz Mode using Gemini 2.5 Flash in small 3–4 page batches
+        // Smart Structured Quiz Mode using Gemini 3.5 Flash Lite (with automatic model fallback)
         const chunkSize = Math.max(1, Math.min(4, batchSize));
+        const activeModel = settings.geminiModel || 'gemini-3.5-flash-lite';
         let rawQuestions: QuizQuestion[] = [];
 
         for (let i = 0; i < allPagePayloads.length; i += chunkSize) {
@@ -165,14 +166,20 @@ export default function UploadStudioPage() {
           const firstPg = batch[0].pageNumber;
           const lastPg = batch[batch.length - 1].pageNumber;
           setStatusMessage(
-            `Parsing pages ${firstPg}–${lastPg} of ${end} with Gemini 2.5 Flash...`,
+            `Parsing pages ${firstPg}–${lastPg} of ${end} with ${activeModel}...`,
           );
 
           const batchResult = await parsePdfBatchWithRetry({
             apiKey: settings.geminiApiKey || undefined,
+            model: settings.geminiModel || undefined,
             subject,
             pages: batch,
             answerKeyHint: keyHintText || undefined,
+            onModelFallback: (failedModel, nextModel) => {
+              setStatusMessage(
+                `Model ${failedModel} unavailable (404). Retrying with ${nextModel}...`,
+              );
+            },
             onRetryWait: (attempt, waitSec) => {
               setStatusMessage(
                 `Rate limit (429) hit on pages ${firstPg}–${lastPg}. Retrying in ${waitSec}s (attempt ${attempt})...`,
@@ -293,7 +300,7 @@ export default function UploadStudioPage() {
                   </span>
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">
-                  Gemini 2.5 Flash extracts clean PPT questions, PYQ tags, topics, and unique
+                  Gemini 3.5 Flash Lite extracts clean PPT questions, PYQ tags, topics, and unique
                   NCERT explanations in 3–4 page batches.
                 </p>
               </button>

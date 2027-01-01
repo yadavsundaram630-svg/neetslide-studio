@@ -1,4 +1,8 @@
 import { GoogleGenAI, Type } from '@google/genai';
+import {
+  getGeminiModelCandidates,
+  isModelNotFoundError,
+} from '@/lib/gemini-models';
 import type { OptionNumber, QuizQuestion, Subject } from '@/types/quiz';
 
 export interface ParsedPagePayload {
@@ -123,11 +127,52 @@ function normalizeGeminiQuestions(rawList: RawGeminiQuestion[], fallbackPage: nu
   });
 }
 
+/**
+ * Calls Gemini generateContent with automatic 404 / model-not-found fallback:
+ * tries preferredModel first, then gemini-3.5-flash-lite -> gemini-2.5-flash-lite -> gemini-2.0-flash.
+ */
+export async function generateContentWithModelFallback(
+  ai: GoogleGenAI,
+  params: {
+    preferredModel?: string;
+    contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'];
+    config: Parameters<GoogleGenAI['models']['generateContent']>[0]['config'];
+    onModelFallback?: (failedModel: string, nextModel: string) => void;
+  },
+) {
+  const candidates = getGeminiModelCandidates(params.preferredModel);
+  let lastError: unknown;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i];
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: params.contents,
+        config: params.config,
+      });
+      return { response, modelUsed: model };
+    } catch (err) {
+      lastError = err;
+      if (isModelNotFoundError(err) && i < candidates.length - 1) {
+        const nextModel = candidates[i + 1];
+        params.onModelFallback?.(model, nextModel);
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastError ?? new Error('No available Gemini model succeeded.');
+}
+
 async function parseBatchDirectBrowser(params: {
   apiKey: string;
+  model?: string;
   subject: Subject;
   pages: ParsedPagePayload[];
   answerKeyHint?: string;
+  onModelFallback?: (failedModel: string, nextModel: string) => void;
 }): Promise<QuizQuestion[]> {
   const ai = new GoogleGenAI({ apiKey: params.apiKey });
   const prompt = buildNeetParsePrompt({
@@ -146,14 +191,15 @@ async function parseBatchDirectBrowser(params: {
     parts.push({ inlineData: { mimeType, data } });
   }
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-2.5-flash',
+  const { response } = await generateContentWithModelFallback(ai, {
+    preferredModel: params.model,
     contents: [{ role: 'user', parts }],
     config: {
       responseMimeType: 'application/json',
       responseSchema: NEET_PARSE_RESPONSE_SCHEMA,
       temperature: 0.15,
     },
+    onModelFallback: params.onModelFallback,
   });
 
   const text = response.text || '{}';
@@ -163,6 +209,7 @@ async function parseBatchDirectBrowser(params: {
 
 async function parseBatchViaServerApi(params: {
   apiKey?: string;
+  model?: string;
   subject: Subject;
   pages: ParsedPagePayload[];
   answerKeyHint?: string;
@@ -170,6 +217,9 @@ async function parseBatchViaServerApi(params: {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (params.apiKey) {
     headers['x-gemini-api-key'] = params.apiKey;
+  }
+  if (params.model) {
+    headers['x-gemini-model'] = params.model;
   }
 
   const res = await fetch('/api/parse-pdf', {
@@ -179,21 +229,33 @@ async function parseBatchViaServerApi(params: {
       subject: params.subject,
       pages: params.pages,
       answerKeyHint: params.answerKeyHint,
+      model: params.model,
     }),
   });
 
-  if (res.status === 404 || res.status === 405) {
-    // Static hosting (GitHub Pages / Netlify static) has no /api route
+  if (res.status === 405) {
+    // Static hosting (GitHub Pages / Netlify static) has no /api POST route
     throw Object.assign(new Error('STATIC_NO_API'), { code: 'STATIC_NO_API' });
   }
 
   if (!res.ok) {
+    const contentType = res.headers.get('content-type') || '';
     let errMsg = `HTTP ${res.status}`;
-    try {
-      const json = await res.json();
-      if (json?.error) errMsg = json.error;
-    } catch {
-      // ignore json parse error
+    let hasJsonError = false;
+    if (contentType.includes('application/json')) {
+      try {
+        const json = await res.json();
+        if (json?.error) {
+          errMsg = json.error;
+          hasJsonError = true;
+        }
+      } catch {
+        // ignore json parse error
+      }
+    }
+    if (res.status === 404 && !hasJsonError) {
+      // Missing /api/parse-pdf route on static hosting (HTML 404)
+      throw Object.assign(new Error('STATIC_NO_API'), { code: 'STATIC_NO_API' });
     }
     const err = new Error(errMsg) as Error & { status?: number };
     err.status = res.status;
@@ -217,16 +279,19 @@ function sleep(ms: number) {
 }
 
 /**
- * Parses a batch of 3–4 PDF page images with automatic exponential backoff on 429 rate limits.
+ * Parses a batch of 3–4 PDF page images with automatic exponential backoff on 429 rate limits
+ * and automatic fallback across Gemini models on 404 model-not-found errors.
  * Uses server `/api/parse-pdf` when available, seamlessly falling back to direct browser @google/genai
  * on static hosts (GitHub Pages / Netlify).
  */
 export async function parsePdfBatchWithRetry(params: {
   apiKey?: string;
+  model?: string;
   subject: Subject;
   pages: ParsedPagePayload[];
   answerKeyHint?: string;
   onRetryWait?: (attempt: number, waitSec: number) => void;
+  onModelFallback?: (failedModel: string, nextModel: string) => void;
 }): Promise<QuizQuestion[]> {
   const isStaticBuild = Boolean(process.env.NEXT_PUBLIC_BASE_PATH !== undefined && typeof window !== 'undefined' && window.location.hostname.endsWith('github.io'));
   const maxAttempts = 4;
@@ -236,9 +301,11 @@ export async function parsePdfBatchWithRetry(params: {
       if (isStaticBuild && params.apiKey) {
         return await parseBatchDirectBrowser({
           apiKey: params.apiKey,
+          model: params.model,
           subject: params.subject,
           pages: params.pages,
           answerKeyHint: params.answerKeyHint,
+          onModelFallback: params.onModelFallback,
         });
       }
 
@@ -254,9 +321,11 @@ export async function parsePdfBatchWithRetry(params: {
           }
           return await parseBatchDirectBrowser({
             apiKey: params.apiKey,
+            model: params.model,
             subject: params.subject,
             pages: params.pages,
             answerKeyHint: params.answerKeyHint,
+            onModelFallback: params.onModelFallback,
           });
         }
         throw innerErr;

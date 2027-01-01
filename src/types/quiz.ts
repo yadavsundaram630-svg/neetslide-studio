@@ -70,6 +70,7 @@ export interface FirebaseUserConfig {
 
 export interface AppSettings {
   geminiApiKey: string;
+  geminiModel?: string;
   firebaseConfig?: FirebaseUserConfig;
   soundEnabled: boolean;
   confettiEnabled: boolean;
