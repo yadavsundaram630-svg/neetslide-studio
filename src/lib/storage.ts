@@ -7,6 +7,21 @@ import {
   idbSaveQuiz,
   idbSaveDraftPages,
   idbGetDraftPages,
+  idbUpdateQuestionPatch,
+  idbListMistakes,
+  idbGetMistake,
+  idbPutMistake,
+  idbDeleteMistake,
+  idbListMockAttempts,
+  idbSaveMockAttempt,
+  idbListDailyLogs,
+  idbIncrementDailyLog,
+  idbSaveUploadResume,
+  idbGetLatestUploadResume,
+  idbGetUploadResume,
+  idbDeleteUploadResume,
+  idbSaveMockDeck,
+  idbGetMockDeck,
 } from '@/lib/local-db';
 import {
   fbDeleteQuiz,
@@ -15,17 +30,45 @@ import {
   fbListQuizzes,
   fbSaveProgress,
   fbSaveQuiz,
+  fbUpdateQuestionPatch,
+  fbListMistakes,
+  fbGetMistake,
+  fbPutMistake,
+  fbDeleteMistake,
+  fbListMockAttempts,
+  fbSaveMockAttempt,
+  fbListDailyLogs,
+  fbIncrementDailyLog,
 } from '@/lib/firebase';
 import type {
   AuthUser,
+  DailyLogRecord,
   FullQuizBundle,
   GlobalStats,
+  MistakeRecord,
+  MistakeTag,
+  MockAttemptRecord,
   OptionNumber,
   QuizMeta,
   QuizProgress,
   QuizQuestion,
   QuizStats,
+  Subject,
+  TopicHeatmapItem,
 } from '@/types/quiz';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export function mistakeDocId(quizId: string, qId: string): string {
+  return `${quizId}_${qId}`;
+}
+
+export function todayDateKey(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 export function computeQuizStats(
   questions: QuizQuestion[],
@@ -86,6 +129,74 @@ export function computeGlobalStats(bundles: FullQuizBundle[]): GlobalStats {
   };
 }
 
+export function computeTopicHeatmap(bundles: FullQuizBundle[]): TopicHeatmapItem[] {
+  const map = new Map<string, TopicHeatmapItem>();
+
+  for (const b of bundles) {
+    for (const q of b.questions) {
+      const topic = (q.topic || 'General').trim();
+      const key = `${b.meta.subject}::${topic.toLowerCase()}`;
+      const cur = map.get(key) ?? {
+        topic,
+        subject: b.meta.subject,
+        attempted: 0,
+        correct: 0,
+        wrong: 0,
+        total: 0,
+        accuracy: 0,
+      };
+      cur.total += 1;
+      const picked = b.progress.answers[q.id];
+      if (picked) {
+        cur.attempted += 1;
+        if (picked === q.answer) cur.correct += 1;
+        else cur.wrong += 1;
+      }
+      map.set(key, cur);
+    }
+  }
+
+  return Array.from(map.values())
+    .filter((item) => item.attempted > 0)
+    .map((item) => ({
+      ...item,
+      accuracy: Math.round((item.correct / item.attempted) * 100),
+    }))
+    .sort((a, b) => a.accuracy - b.accuracy || b.wrong - a.wrong);
+}
+
+export function computeDailyStreak(logs: DailyLogRecord[]): {
+  todaySolved: number;
+  streakDays: number;
+} {
+  const byDate = new Map<string, DailyLogRecord>();
+  for (const l of logs) byDate.set(l.dateKey, l);
+
+  const todayKey = todayDateKey();
+  const todaySolved = byDate.get(todayKey)?.solved ?? 0;
+
+  // Walk backwards from today (or yesterday if nothing solved yet today)
+  let streakDays = 0;
+  const cursor = new Date();
+  cursor.setHours(12, 0, 0, 0);
+
+  if ((byDate.get(todayDateKey(cursor))?.solved ?? 0) === 0) {
+    cursor.setDate(cursor.getDate() - 1);
+  }
+
+  for (let i = 0; i < 365; i++) {
+    const key = todayDateKey(cursor);
+    if ((byDate.get(key)?.solved ?? 0) > 0) {
+      streakDays += 1;
+      cursor.setDate(cursor.getDate() - 1);
+    } else {
+      break;
+    }
+  }
+
+  return { todaySolved, streakDays };
+}
+
 export function buildQuizMetaFromQuestions(params: {
   id: string;
   title: string;
@@ -120,6 +231,10 @@ export function buildQuizMetaFromQuestions(params: {
     stats: params.stats ?? { attempted: 0, correct: 0, wrong: 0, score: 0 },
   };
 }
+
+// ============================================================
+// v1 Core Quiz CRUD
+// ============================================================
 
 export async function listQuizzes(user: AuthUser): Promise<QuizMeta[]> {
   if (user.mode === 'firebase') return fbListQuizzes(user.uid);
@@ -169,4 +284,182 @@ export async function deleteQuiz(user: AuthUser, quizId: string): Promise<void> 
   await idbDeleteQuiz(quizId);
 }
 
-export { idbSaveDraftPages as saveDraftPages, idbGetDraftPages as getDraftPages };
+export async function updateQuestionCacheFields(
+  user: AuthUser,
+  quizId: string,
+  qId: string,
+  patch: Partial<Pick<QuizQuestion, 'hinglishExplanation' | 'memoryTrick'>>,
+): Promise<void> {
+  if (user.mode === 'firebase') {
+    await fbUpdateQuestionPatch(user.uid, quizId, qId, patch);
+    return;
+  }
+  await idbUpdateQuestionPatch(quizId, qId, patch);
+}
+
+// ============================================================
+// v2 Spaced-Repetition Mistake Notebook
+// ============================================================
+
+export async function listMistakes(user: AuthUser): Promise<MistakeRecord[]> {
+  if (user.mode === 'firebase') return fbListMistakes(user.uid);
+  return idbListMistakes();
+}
+
+export async function recordWrongMistake(
+  user: AuthUser,
+  params: {
+    quizId: string;
+    qId: string;
+    subject: Subject;
+    topic: string;
+    year?: string;
+    mistakeTag?: MistakeTag | null;
+  },
+): Promise<MistakeRecord> {
+  const id = mistakeDocId(params.quizId, params.qId);
+  const now = Date.now();
+  const existing =
+    user.mode === 'firebase' ? await fbGetMistake(user.uid, id) : await idbGetMistake(id);
+
+  const next: MistakeRecord = {
+    id,
+    quizId: params.quizId,
+    qId: params.qId,
+    subject: params.subject,
+    topic: params.topic || 'General',
+    year: params.year || existing?.year,
+    wrongCount: (existing?.wrongCount ?? 0) + 1,
+    consecutiveCorrect: 0,
+    mistakeTag: params.mistakeTag !== undefined ? params.mistakeTag : (existing?.mistakeTag ?? null),
+    nextReviewAt: now + 3 * DAY_MS,
+    mastered: false,
+    updatedAt: now,
+  };
+
+  if (user.mode === 'firebase') await fbPutMistake(user.uid, next);
+  else await idbPutMistake(next);
+
+  return next;
+}
+
+export async function setMistakeTag(
+  user: AuthUser,
+  params: {
+    quizId: string;
+    qId: string;
+    subject: Subject;
+    topic: string;
+    year?: string;
+    tag: MistakeTag | null;
+  },
+): Promise<MistakeRecord> {
+  const id = mistakeDocId(params.quizId, params.qId);
+  const now = Date.now();
+  const existing =
+    user.mode === 'firebase' ? await fbGetMistake(user.uid, id) : await idbGetMistake(id);
+
+  const next: MistakeRecord = existing
+    ? { ...existing, mistakeTag: params.tag, updatedAt: now }
+    : {
+        id,
+        quizId: params.quizId,
+        qId: params.qId,
+        subject: params.subject,
+        topic: params.topic || 'General',
+        year: params.year,
+        wrongCount: 1,
+        consecutiveCorrect: 0,
+        mistakeTag: params.tag,
+        nextReviewAt: now + 3 * DAY_MS,
+        mastered: false,
+        updatedAt: now,
+      };
+
+  if (user.mode === 'firebase') await fbPutMistake(user.uid, next);
+  else await idbPutMistake(next);
+
+  return next;
+}
+
+/**
+ * Spaced-repetition graduation when answered right in Mistake Notebook practice:
+ * - consecutiveCorrect === 1 -> nextReviewAt = now + 7 days
+ * - consecutiveCorrect >= 2 -> mastered = true
+ */
+export async function recordMistakeCorrectReview(
+  user: AuthUser,
+  quizId: string,
+  qId: string,
+): Promise<{ record: MistakeRecord | null; graduated: boolean }> {
+  const id = mistakeDocId(quizId, qId);
+  const existing =
+    user.mode === 'firebase' ? await fbGetMistake(user.uid, id) : await idbGetMistake(id);
+  if (!existing) return { record: null, graduated: false };
+
+  const now = Date.now();
+  const nextConsecutive = (existing.consecutiveCorrect ?? 0) + 1;
+  const graduated = nextConsecutive >= 2;
+  const next: MistakeRecord = {
+    ...existing,
+    consecutiveCorrect: nextConsecutive,
+    mastered: graduated,
+    nextReviewAt: graduated ? now + 30 * DAY_MS : now + 7 * DAY_MS,
+    updatedAt: now,
+  };
+
+  if (user.mode === 'firebase') await fbPutMistake(user.uid, next);
+  else await idbPutMistake(next);
+
+  return { record: next, graduated };
+}
+
+export async function removeMistake(user: AuthUser, id: string): Promise<void> {
+  if (user.mode === 'firebase') await fbDeleteMistake(user.uid, id);
+  else await idbDeleteMistake(id);
+}
+
+// ============================================================
+// v2 Mock Attempts & Daily Logs
+// ============================================================
+
+export async function listMockAttempts(user: AuthUser): Promise<MockAttemptRecord[]> {
+  if (user.mode === 'firebase') return fbListMockAttempts(user.uid);
+  return idbListMockAttempts();
+}
+
+export async function saveMockAttempt(
+  user: AuthUser,
+  attempt: MockAttemptRecord,
+): Promise<void> {
+  if (user.mode === 'firebase') await fbSaveMockAttempt(user.uid, attempt);
+  else await idbSaveMockAttempt(attempt);
+}
+
+export async function listDailyLogs(user: AuthUser): Promise<DailyLogRecord[]> {
+  if (user.mode === 'firebase') return fbListDailyLogs(user.uid);
+  return idbListDailyLogs();
+}
+
+export async function recordDailyAnswer(
+  user: AuthUser,
+  isCorrect: boolean,
+): Promise<void> {
+  const dateKey = todayDateKey();
+  if (user.mode === 'firebase') {
+    await fbIncrementDailyLog(user.uid, dateKey, isCorrect);
+    return;
+  }
+  await idbIncrementDailyLog(dateKey, isCorrect);
+}
+
+export {
+  idbSaveDraftPages as saveDraftPages,
+  idbGetDraftPages as getDraftPages,
+  idbSaveUploadResume as saveUploadResume,
+  idbGetLatestUploadResume as getLatestUploadResume,
+  idbGetUploadResume as getUploadResume,
+  idbDeleteUploadResume as deleteUploadResume,
+  idbSaveMockDeck as saveMockDeck,
+  idbGetMockDeck as getMockDeck,
+};

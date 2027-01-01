@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   FileUp,
@@ -11,6 +11,8 @@ import {
   AlertCircle,
   Loader2,
   ArrowRight,
+  RotateCcw,
+  Trash2,
 } from 'lucide-react';
 import { TopNav } from '@/components/TopNav';
 import { useApp } from '@/components/AppProvider';
@@ -23,10 +25,24 @@ import { parseAnswerKeyText } from '@/lib/answer-key';
 import { parsePdfBatchWithRetry, type ParsedPagePayload } from '@/lib/gemini';
 import {
   buildQuizMetaFromQuestions,
+  deleteUploadResume,
+  getLatestUploadResume,
+  getUploadResume,
   saveDraftPages,
   saveQuiz,
+  saveUploadResume,
 } from '@/lib/storage';
-import type { OptionNumber, QuizMode, QuizQuestion, Subject } from '@/types/quiz';
+import type {
+  OptionNumber,
+  QuizMode,
+  QuizQuestion,
+  Subject,
+  UploadResumeDraft,
+} from '@/types/quiz';
+
+function makeResumeKey(fileName: string, fileSize: number, fromPage: number, toPage: number) {
+  return `${fileName}_${fileSize}_${fromPage}_${toPage}`;
+}
 
 export default function UploadStudioPage() {
   const router = useRouter();
@@ -48,6 +64,19 @@ export default function UploadStudioPage() {
   const [progressPct, setProgressPct] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
 
+  // v2 Resumable batch draft state
+  const [pendingResume, setPendingResume] = useState<UploadResumeDraft | null>(null);
+
+  useEffect(() => {
+    getLatestUploadResume()
+      .then((draft) => {
+        if (draft && draft.nextPage <= draft.toPage) {
+          setPendingResume(draft);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   const handleMainPdfChange = async (file: File | null) => {
     setErrorMsg('');
     setPdfFile(file);
@@ -63,14 +92,33 @@ export default function UploadStudioPage() {
       setTotalPdfPages(doc.numPages);
       setPageStart('1');
       setPageEnd(String(doc.numPages));
+
+      // Auto-check for matching resume draft
+      const key = makeResumeKey(file.name, file.size, 1, doc.numPages);
+      const match = await getUploadResume(key).catch(() => null);
+      if (match && match.nextPage <= match.toPage) {
+        setPendingResume(match);
+        setTitle(match.title);
+        setSubject(match.subject);
+        setAnswerKeyPaste(match.answerKeyPaste);
+        setBatchSize(match.batchSize);
+        toast(`Found saved progress — ready to resume from page ${match.nextPage}.`, 'info');
+      }
     } catch (err) {
       console.error(err);
       setErrorMsg('Could not read that PDF file. Please verify it is a valid, unlocked PDF.');
     }
   };
 
-  const handleStart = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleDiscardResume = async () => {
+    if (!pendingResume) return;
+    await deleteUploadResume(pendingResume.key).catch(() => {});
+    setPendingResume(null);
+    setErrorMsg('');
+    toast('Saved upload draft discarded.');
+  };
+
+  const runParsing = async (resumeFrom?: UploadResumeDraft) => {
     setErrorMsg('');
 
     if (!user) {
@@ -84,26 +132,26 @@ export default function UploadStudioPage() {
       mode: 'local' as const,
     };
 
-    if (!pdfFile) {
+    const usingCachedResumeOnly = Boolean(resumeFrom && !pdfFile);
+
+    if (!pdfFile && !resumeFrom) {
       setErrorMsg('Please select a Question PDF first.');
       return;
     }
 
     setProcessing(true);
-    setProgressPct(4);
+    setProgressPct(resumeFrom ? Math.round(((resumeFrom.completedPages.length) / Math.max(1, resumeFrom.toPage - resumeFrom.fromPage + 1)) * 90) : 4);
+
+    let currentResumeKey = resumeFrom?.key || '';
 
     try {
-      setStatusMessage('Loading PDF document...');
-      const pdfDoc = await loadPdfDocument(pdfFile);
-      const start = Math.max(1, Math.min(pdfDoc.numPages, Number.parseInt(pageStart, 10) || 1));
-      const end = Math.max(
-        start,
-        Math.min(pdfDoc.numPages, Number.parseInt(pageEnd, 10) || pdfDoc.numPages),
-      );
-      const totalSelected = end - start + 1;
+      const effectiveSubject = resumeFrom?.subject ?? subject;
+      const effectiveTitle = (resumeFrom?.title ?? title).trim() || (pdfFile?.name.replace(/\.pdf$/i, '') ?? 'Untitled NEET Quiz');
+      const effectiveBatch = Math.max(1, Math.min(4, resumeFrom?.batchSize ?? batchSize));
+      const effectiveAnswerKey = resumeFrom?.answerKeyPaste ?? answerKeyPaste;
 
-      const parsedKeyMap = parseAnswerKeyText(answerKeyPaste);
-      let keyHintText = answerKeyPaste.trim();
+      const parsedKeyMap = parseAnswerKeyText(effectiveAnswerKey);
+      let keyHintText = effectiveAnswerKey.trim();
 
       if (answerKeyFile) {
         setStatusMessage('Reading optional Answer Key PDF...');
@@ -113,26 +161,61 @@ export default function UploadStudioPage() {
         keyHintText = [keyHintText, extractedKey].filter(Boolean).join('\n\n');
       }
 
-      const renderedPages: Record<number, string> = {};
+      let start = 1;
+      let end = 1;
+      const renderedPages: Record<number, string> = resumeFrom ? { ...resumeFrom.renderedPages } : {};
       const allPagePayloads: ParsedPagePayload[] = [];
 
-      for (let p = start; p <= end; p++) {
-        setStatusMessage(`Rendering PDF page ${p} of ${end}...`);
-        const rendered = await renderPdfPageToDataUrl(pdfDoc, p, {
-          scale: mode === 'omr' ? 1.5 : 1.35,
-          maxWidth: mode === 'omr' ? 1320 : 1200,
-          quality: mode === 'omr' ? 0.78 : 0.74,
-          format: 'image/jpeg',
-        });
-        renderedPages[p] = rendered.dataUrl;
-        allPagePayloads.push({ pageNumber: p, imageDataUrl: rendered.dataUrl });
-        setProgressPct(Math.round(((p - start + 1) / totalSelected) * (mode === 'omr' ? 85 : 30)));
+      if (usingCachedResumeOnly && resumeFrom) {
+        start = resumeFrom.fromPage;
+        end = resumeFrom.toPage;
+        for (let p = start; p <= end; p++) {
+          if (renderedPages[p]) {
+            allPagePayloads.push({ pageNumber: p, imageDataUrl: renderedPages[p] });
+          }
+        }
+        if (allPagePayloads.length < end - start + 1) {
+          throw new Error(
+            'Re-select the same PDF file to render remaining pages before resuming.',
+          );
+        }
+      } else if (pdfFile) {
+        setStatusMessage('Loading PDF document...');
+        const pdfDoc = await loadPdfDocument(pdfFile);
+        start = resumeFrom
+          ? resumeFrom.fromPage
+          : Math.max(1, Math.min(pdfDoc.numPages, Number.parseInt(pageStart, 10) || 1));
+        end = resumeFrom
+          ? resumeFrom.toPage
+          : Math.max(
+              start,
+              Math.min(pdfDoc.numPages, Number.parseInt(pageEnd, 10) || pdfDoc.numPages),
+            );
+        const totalSelected = end - start + 1;
+        currentResumeKey = makeResumeKey(pdfFile.name, pdfFile.size, start, end);
+
+        for (let p = start; p <= end; p++) {
+          if (renderedPages[p]) {
+            allPagePayloads.push({ pageNumber: p, imageDataUrl: renderedPages[p] });
+            continue;
+          }
+          setStatusMessage(`Rendering PDF page ${p} of ${end}...`);
+          const rendered = await renderPdfPageToDataUrl(pdfDoc, p, {
+            scale: mode === 'omr' ? 1.5 : 1.35,
+            maxWidth: mode === 'omr' ? 1320 : 1200,
+            quality: mode === 'omr' ? 0.78 : 0.74,
+            format: 'image/jpeg',
+          });
+          renderedPages[p] = rendered.dataUrl;
+          allPagePayloads.push({ pageNumber: p, imageDataUrl: rendered.dataUrl });
+          setProgressPct(Math.round(((p - start + 1) / totalSelected) * (mode === 'omr' ? 85 : 30)));
+        }
       }
 
       const quizId = `quiz-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       let questions: QuizQuestion[] = [];
 
-      if (mode === 'omr') {
+      if (mode === 'omr' && !resumeFrom) {
         setStatusMessage('Building Image / OMR quiz deck...');
         questions = allPagePayloads.map((pg, idx) => {
           const qNum = idx + 1;
@@ -156,13 +239,36 @@ export default function UploadStudioPage() {
         });
         setProgressPct(92);
       } else {
-        // Smart Structured Quiz Mode using Gemini 3.5 Flash Lite (with automatic model fallback)
-        const chunkSize = Math.max(1, Math.min(4, batchSize));
+        // Resumable batch parsing with Gemini 3.5 Flash Lite (+ automatic 404 fallback)
+        const completedSet = new Set<number>(resumeFrom?.completedPages ?? []);
+        let rawQuestions: QuizQuestion[] = resumeFrom ? [...resumeFrom.questions] : [];
+        const remainingPayloads = allPagePayloads.filter((p) => !completedSet.has(p.pageNumber));
         const activeModel = settings.geminiModel || 'gemini-3.5-flash-lite';
-        let rawQuestions: QuizQuestion[] = [];
 
-        for (let i = 0; i < allPagePayloads.length; i += chunkSize) {
-          const batch = allPagePayloads.slice(i, i + chunkSize);
+        // Save initial draft right away so rendered pages persist for resume
+        if (currentResumeKey) {
+          const initDraft: UploadResumeDraft = {
+            key: currentResumeKey,
+            fileName: resumeFrom?.fileName ?? pdfFile?.name ?? 'module.pdf',
+            fileSize: resumeFrom?.fileSize ?? pdfFile?.size ?? 0,
+            title: effectiveTitle,
+            subject: effectiveSubject,
+            fromPage: start,
+            toPage: end,
+            batchSize: effectiveBatch,
+            answerKeyPaste: effectiveAnswerKey,
+            completedPages: Array.from(completedSet),
+            nextPage: remainingPayloads[0]?.pageNumber ?? start,
+            questions: rawQuestions,
+            renderedPages,
+            updatedAt: Date.now(),
+          };
+          await saveUploadResume(initDraft).catch(() => {});
+          setPendingResume(initDraft);
+        }
+
+        for (let i = 0; i < remainingPayloads.length; i += effectiveBatch) {
+          const batch = remainingPayloads.slice(i, i + effectiveBatch);
           const firstPg = batch[0].pageNumber;
           const lastPg = batch[batch.length - 1].pageNumber;
           setStatusMessage(
@@ -172,7 +278,7 @@ export default function UploadStudioPage() {
           const batchResult = await parsePdfBatchWithRetry({
             apiKey: settings.geminiApiKey || undefined,
             model: settings.geminiModel || undefined,
-            subject,
+            subject: effectiveSubject,
             pages: batch,
             answerKeyHint: keyHintText || undefined,
             onModelFallback: (failedModel, nextModel) => {
@@ -188,8 +294,30 @@ export default function UploadStudioPage() {
           });
 
           rawQuestions = rawQuestions.concat(batchResult);
-          const done = Math.min(allPagePayloads.length, i + batch.length);
-          setProgressPct(30 + Math.round((done / allPagePayloads.length) * 62));
+          for (const bp of batch) completedSet.add(bp.pageNumber);
+
+          const nextPayload = remainingPayloads[i + effectiveBatch];
+          const updatedDraft: UploadResumeDraft = {
+            key: currentResumeKey,
+            fileName: resumeFrom?.fileName ?? pdfFile?.name ?? 'module.pdf',
+            fileSize: resumeFrom?.fileSize ?? pdfFile?.size ?? 0,
+            title: effectiveTitle,
+            subject: effectiveSubject,
+            fromPage: start,
+            toPage: end,
+            batchSize: effectiveBatch,
+            answerKeyPaste: effectiveAnswerKey,
+            completedPages: Array.from(completedSet),
+            nextPage: nextPayload ? nextPayload.pageNumber : end + 1,
+            questions: rawQuestions,
+            renderedPages,
+            updatedAt: Date.now(),
+          };
+          await saveUploadResume(updatedDraft).catch(() => {});
+          setPendingResume(updatedDraft);
+
+          const totalCount = Math.max(1, allPagePayloads.length);
+          setProgressPct(30 + Math.round((completedSet.size / totalCount) * 62));
         }
 
         if (rawQuestions.length === 0) {
@@ -198,7 +326,6 @@ export default function UploadStudioPage() {
           );
         }
 
-        // Apply exact Answer Key overrides from paste box / key PDF when matched by qNum
         questions = rawQuestions.map((q, idx) => ({
           ...q,
           id: `q-${idx + 1}`,
@@ -212,18 +339,28 @@ export default function UploadStudioPage() {
 
       const meta = buildQuizMetaFromQuestions({
         id: quizId,
-        title: title.trim() || pdfFile.name.replace(/\.pdf$/i, ''),
-        subject,
-        mode,
+        title: effectiveTitle,
+        subject: effectiveSubject,
+        mode: resumeFrom ? 'structured' : mode,
         questions,
         verified: false,
-        pageCount: totalSelected,
+        pageCount: end - start + 1,
       });
 
       setStatusMessage('Saving draft deck...');
       await saveQuiz(activeUser, meta, questions);
+
+      // Clear resume draft automatically after saving successfully
+      if (currentResumeKey) {
+        await deleteUploadResume(currentResumeKey).catch(() => {});
+        setPendingResume(null);
+      }
+
       setProgressPct(100);
-      toast(`Extracted ${questions.length} question${questions.length === 1 ? '' : 's'} — review before locking in.`, 'success');
+      toast(
+        `Extracted ${questions.length} question${questions.length === 1 ? '' : 's'} — review before locking in.`,
+        'success',
+      );
       router.push(`/verify/?id=${encodeURIComponent(quizId)}`);
     } catch (err) {
       console.error(err);
@@ -234,20 +371,59 @@ export default function UploadStudioPage() {
     }
   };
 
+  const handleStart = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runParsing();
+  };
+
   return (
     <div className="min-h-screen bg-canvas">
       <TopNav backHref="/" backLabel="Library" />
 
-      <main className="mx-auto max-w-3xl px-3 py-6 sm:px-5 sm:py-8">
-        <div className="mb-6">
+      <main className="mx-auto max-w-3xl space-y-5 px-3 py-6 sm:px-5 sm:py-8">
+        <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
             AI PDF Ingestion Studio
           </h1>
           <p className="mt-1 text-sm text-ink-secondary">
-            Upload any Allen / PW / Aakash module, DPP, or PYQ sheet. Review everything inside the
-            Zero-Error Verification Studio before saving.
+            Upload any Allen / PW / Aakash module, DPP, or PYQ sheet. Progress saves after every
+            batch so you can resume anytime without wasting API quota.
           </p>
         </div>
+
+        {/* v2 Resumable Parse Banner */}
+        {pendingResume && !processing && pendingResume.nextPage <= pendingResume.toPage ? (
+          <div className="flex flex-col gap-3 rounded-xl border border-pyq-border bg-pyq-bg p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="text-xs text-pyq-text sm:text-sm">
+              <p className="font-display font-semibold">
+                Paused upload found: {pendingResume.title}
+              </p>
+              <p className="mt-0.5 text-xs">
+                {pendingResume.questions.length} Qs already extracted ({pendingResume.completedPages.length}/
+                {pendingResume.toPage - pendingResume.fromPage + 1} pages done). Next page:{' '}
+                <span className="font-mono font-semibold">Page {pendingResume.nextPage}</span>.
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={handleDiscardResume}
+                className="inline-flex items-center gap-1 rounded-lg border border-pyq-border bg-surface px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Discard
+              </button>
+              <button
+                type="button"
+                onClick={() => runParsing(pendingResume)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Resume from Page {pendingResume.nextPage}
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         <form
           onSubmit={handleStart}
@@ -300,8 +476,8 @@ export default function UploadStudioPage() {
                   </span>
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">
-                  Gemini 3.5 Flash Lite extracts clean PPT questions, PYQ tags, topics, and unique
-                  NCERT explanations in 3–4 page batches.
+                  Gemini 3.5 Flash Lite extracts clean PPT questions, KaTeX equations, PYQ tags,
+                  topics, and unique NCERT explanations in 3–4 page resumable batches.
                 </p>
               </button>
 
@@ -331,7 +507,7 @@ export default function UploadStudioPage() {
             </div>
           </div>
 
-          {/* API Key reminder when Smart Structured mode selected and no local key */}
+          {/* API Key reminder */}
           {mode === 'structured' && !settings.geminiApiKey ? (
             <div className="flex flex-col gap-2 rounded-lg border border-pyq-border bg-pyq-bg px-3.5 py-3 text-xs text-pyq-text sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-start gap-2">

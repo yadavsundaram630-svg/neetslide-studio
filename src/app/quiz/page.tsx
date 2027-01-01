@@ -19,22 +19,54 @@ import {
   Check,
   X,
   Filter,
+  Sparkles,
+  Loader2,
+  Highlighter,
+  Flag,
+  Send,
+  ShieldCheck,
 } from 'lucide-react';
 import { TopNav } from '@/components/TopNav';
 import { FormattedQuestion } from '@/components/FormattedQuestion';
+import { FormattedStem } from '@/components/FormattedStem';
 import { ConfirmModal } from '@/components/ConfirmModal';
 import { useApp } from '@/components/AppProvider';
 import { playCorrectSound, playWrongSound } from '@/lib/audio';
-import { computeQuizStats, getFullQuiz, saveProgress } from '@/lib/storage';
-import type {
-  OptionNumber,
-  QuizMeta,
-  QuizProgress,
-  QuizQuestion,
-  TimerMode,
+import { explainInHinglishWithFallback } from '@/lib/gemini';
+import {
+  computeQuizStats,
+  getFullQuiz,
+  getMockDeck,
+  listMistakes,
+  mistakeDocId,
+  recordDailyAnswer,
+  recordMistakeCorrectReview,
+  recordWrongMistake,
+  saveMockAttempt,
+  saveProgress,
+  setMistakeTag,
+  updateQuestionCacheFields,
+} from '@/lib/storage';
+import {
+  MISTAKE_TAGS,
+  type MistakeTag,
+  type MockAttemptRecord,
+  type OptionNumber,
+  type QuizMeta,
+  type QuizProgress,
+  type QuizQuestion,
+  type Subject,
+  type SubjectBreakdownItem,
+  type TimerMode,
 } from '@/types/quiz';
 
 type StatusFilter = 'all' | 'unattempted' | 'wrong' | 'bookmarked';
+
+interface PlayerQuestion extends QuizQuestion {
+  sourceQuizId: string;
+  sourceQuestionId: string;
+  sourceSubject: Subject;
+}
 
 function formatClock(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
@@ -46,14 +78,23 @@ function formatClock(sec: number): string {
 function QuizPlayerInner() {
   const searchParams = useSearchParams();
   const quizId = searchParams.get('id') || '';
+  const mockId = searchParams.get('mockId') || '';
   const initialFilter = (searchParams.get('filter') as StatusFilter) || 'all';
+  const isMistakesMode = searchParams.get('source') === 'mistakes';
 
   const { user, authLoading, settings, updateSettings, toast } = useApp();
 
   const [meta, setMeta] = useState<QuizMeta | null>(null);
-  const [questions, setQuestions] = useState<QuizQuestion[]>([]);
+  const [questions, setQuestions] = useState<PlayerQuestion[]>([]);
   const [progress, setProgress] = useState<QuizProgress | null>(null);
   const [loading, setLoading] = useState(true);
+  const [deckKind, setDeckKind] = useState<'quiz' | 'mock' | 'mistakes' | 'topic'>('quiz');
+
+  // Exam Mode (hide answers until submit)
+  const [examMode, setExamMode] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [submitModalOpen, setSubmitModalOpen] = useState(false);
+  const [lastMockResult, setLastMockResult] = useState<MockAttemptRecord | null>(null);
 
   const [slideIdx, setSlideIdx] = useState(0);
   const [slideDir, setSlideDir] = useState<1 | -1>(1);
@@ -80,6 +121,16 @@ function QuizPlayerInner() {
   } | null>(null);
   const [shakingOpt, setShakingOpt] = useState<number | null>(null);
 
+  // v2 Mistake tags map keyed by `${sourceQuizId}_${sourceQuestionId}`
+  const [mistakeTags, setMistakeTags] = useState<Record<string, MistakeTag | null>>({});
+
+  // v2 Hinglish AI Tutor state
+  const [hinglishLoading, setHinglishLoading] = useState(false);
+  const [hinglishError, setHinglishError] = useState('');
+  const [hinglishOpen, setHinglishOpen] = useState(false);
+
+  const highlightTraps = settings.highlightTraps ?? true;
+
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchStartXRef = useRef<number | null>(null);
 
@@ -89,26 +140,95 @@ function QuizPlayerInner() {
 
   useEffect(() => {
     if (authLoading) return;
-    if (!user || !quizId) {
+    if (!user || (!quizId && !mockId)) {
       setLoading(false);
       return;
     }
 
     (async () => {
       try {
-        const bundle = await getFullQuiz(user, quizId);
-        if (bundle) {
-          setMeta(bundle.meta);
-          setQuestions(bundle.questions);
-          setProgress(bundle.progress);
-          setElapsedSec(bundle.progress.timeSpentSec || 0);
-          setFullRemaining(Math.max(bundle.questions.length * 60, 60));
-          if (initialFilter === 'all') {
-            setSlideIdx(
-              Math.max(0, Math.min(bundle.questions.length - 1, bundle.progress.lastIndex || 0)),
-            );
-          } else {
+        // Preload existing mistake tags safely
+        listMistakes(user)
+          .then((ms) => {
+            const map: Record<string, MistakeTag | null> = {};
+            for (const m of ms) map[m.id] = m.mistakeTag;
+            setMistakeTags(map);
+          })
+          .catch(() => {});
+
+        if (mockId) {
+          const mockDeck = await getMockDeck(mockId);
+          if (mockDeck) {
+            setDeckKind(mockDeck.kind || 'mock');
+            const mappedQs: PlayerQuestion[] = mockDeck.questions.map((q, idx) => ({
+              ...q,
+              id: q.id || `m-${idx + 1}`,
+              index: idx,
+              sourceQuizId: q.sourceQuizId,
+              sourceQuestionId: q.sourceQuestionId,
+              sourceSubject: q.sourceSubject,
+            }));
+            const subjects = Array.from(new Set(mappedQs.map((q) => q.sourceSubject)));
+            setMeta({
+              id: mockDeck.id,
+              title: mockDeck.title,
+              subject: subjects.length === 1 ? subjects[0] : 'Biology',
+              mode: 'structured',
+              totalQuestions: mappedQs.length,
+              topics: Array.from(new Set(mappedQs.map((q) => q.topic))),
+              years: Array.from(
+                new Set(mappedQs.map((q) => q.year).filter((y): y is string => Boolean(y))),
+              ),
+              createdAt: mockDeck.createdAt,
+              updatedAt: mockDeck.createdAt,
+              stats: { attempted: 0, correct: 0, wrong: 0, score: 0 },
+              verified: true,
+            });
+            setQuestions(mappedQs);
+            setProgress({
+              quizId: mockDeck.id,
+              answers: {},
+              bookmarks: {},
+              markedForReview: {},
+              timeSpentSec: 0,
+              lastIndex: 0,
+              updatedAt: Date.now(),
+              examMode: mockDeck.examMode,
+            });
+            setExamMode(Boolean(mockDeck.examMode));
+            setSubmitted(false);
+            setTimerMode(mockDeck.examMode || mockDeck.durationMinutes > 0 ? 'full' : 'practice');
+            setFullRemaining(Math.max(mockDeck.durationMinutes * 60, 60));
             setSlideIdx(0);
+          }
+        } else if (quizId) {
+          const bundle = await getFullQuiz(user, quizId);
+          if (bundle) {
+            setDeckKind(isMistakesMode ? 'mistakes' : 'quiz');
+            setMeta(bundle.meta);
+            setQuestions(
+              bundle.questions.map((q) => ({
+                ...q,
+                sourceQuizId: bundle.meta.id,
+                sourceQuestionId: q.id,
+                sourceSubject: bundle.meta.subject,
+              })),
+            );
+            setProgress({
+              ...bundle.progress,
+              markedForReview: bundle.progress.markedForReview ?? {},
+            });
+            setElapsedSec(bundle.progress.timeSpentSec || 0);
+            setFullRemaining(Math.max(bundle.questions.length * 60, 60));
+            setExamMode(false);
+            setSubmitted(false);
+            if (initialFilter === 'all') {
+              setSlideIdx(
+                Math.max(0, Math.min(bundle.questions.length - 1, bundle.progress.lastIndex || 0)),
+              );
+            } else {
+              setSlideIdx(0);
+            }
           }
         }
       } catch (err) {
@@ -118,7 +238,7 @@ function QuizPlayerInner() {
         setLoading(false);
       }
     })();
-  }, [user, authLoading, quizId, initialFilter, toast]);
+  }, [user, authLoading, quizId, mockId, initialFilter, isMistakesMode, toast]);
 
   const deck = useMemo(() => {
     const answers = progress?.answers ?? {};
@@ -136,22 +256,27 @@ function QuizPlayerInner() {
   const safeSlideIdx = Math.max(0, Math.min(deck.length - 1, slideIdx));
   const currentQ = deck[safeSlideIdx] ?? null;
 
+  const isAnswerRevealed = Boolean(
+    currentQ &&
+      progress?.answers[currentQ.id] &&
+      (!examMode || submitted),
+  );
+
   const stats = useMemo(
     () => computeQuizStats(questions, progress?.answers ?? {}),
     [questions, progress],
   );
 
-  // Debounced persist helper so tapping options feels instantaneous
   const persistProgressDebounced = useCallback(
     (nextProgress: QuizProgress) => {
-      if (!user) return;
+      if (!user || deckKind !== 'quiz') return;
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       saveTimerRef.current = setTimeout(() => {
         const nextStats = computeQuizStats(questions, nextProgress.answers);
         saveProgress(user, nextProgress, nextStats).catch((err) => console.error(err));
       }, 220);
     },
-    [user, questions],
+    [user, questions, deckKind],
   );
 
   useEffect(() => {
@@ -160,7 +285,11 @@ function QuizPlayerInner() {
     };
   }, []);
 
-  // Active timer interval
+  useEffect(() => {
+    setHinglishError('');
+    setHinglishOpen(Boolean(currentQ?.hinglishExplanation));
+  }, [currentQ?.id, currentQ?.hinglishExplanation]);
+
   useEffect(() => {
     if (!currentQ) return;
     if (timerMode === '45s') setPerQRemaining(45);
@@ -168,7 +297,7 @@ function QuizPlayerInner() {
   }, [currentQ?.id, timerMode]);
 
   useEffect(() => {
-    if (!meta || loading) return;
+    if (!meta || loading || (examMode && submitted)) return;
     const id = setInterval(() => {
       setElapsedSec((prev) => prev + 1);
       if (timerMode === '45s' || timerMode === '60s') {
@@ -178,7 +307,7 @@ function QuizPlayerInner() {
       }
     }, 1000);
     return () => clearInterval(id);
-  }, [meta, loading, timerMode]);
+  }, [meta, loading, timerMode, examMode, submitted]);
 
   const goToIndex = useCallback(
     (nextIdx: number) => {
@@ -199,13 +328,40 @@ function QuizPlayerInner() {
         persistProgressDebounced(nextProgress);
       }
     },
-    [deck.length, safeSlideIdx, progress, statusFilter, topicFilter, yearFilter, elapsedSec, persistProgressDebounced],
+    [
+      deck.length,
+      safeSlideIdx,
+      progress,
+      statusFilter,
+      topicFilter,
+      yearFilter,
+      elapsedSec,
+      persistProgressDebounced,
+    ],
   );
 
   const handleSelectOption = useCallback(
     (opt: OptionNumber) => {
-      if (!currentQ || !progress) return;
-      if (progress.answers[currentQ.id]) return; // Locked until Reset
+      if (!currentQ || !progress || !user) return;
+
+      // Exam Mode (not submitted): neutral selection, changeable freely!
+      if (examMode && !submitted) {
+        const nextProgress: QuizProgress = {
+          ...progress,
+          answers: {
+            ...progress.answers,
+            [currentQ.id]: opt,
+          },
+          timeSpentSec: elapsedSec,
+          lastIndex: safeSlideIdx,
+          updatedAt: Date.now(),
+        };
+        setProgress(nextProgress);
+        return;
+      }
+
+      // Normal Practice Mode: locked once answered until Reset
+      if (progress.answers[currentQ.id]) return;
 
       const isCorrect = opt === currentQ.answer;
       const nextProgress: QuizProgress = {
@@ -220,6 +376,9 @@ function QuizPlayerInner() {
       };
       setProgress(nextProgress);
       persistProgressDebounced(nextProgress);
+
+      // v2 Daily Streak Log
+      recordDailyAnswer(user, isCorrect).catch(() => {});
 
       setFloatingBadge({
         id: Date.now(),
@@ -239,23 +398,224 @@ function QuizPlayerInner() {
             disableForReducedMotion: true,
           });
         }
+        // v2 Spaced-Repetition Graduation when practicing from Mistake Notebook
+        if (isMistakesMode || deckKind === 'mistakes') {
+          recordMistakeCorrectReview(user, currentQ.sourceQuizId, currentQ.sourceQuestionId)
+            .then(({ record, graduated }) => {
+              if (graduated) {
+                toast('Mastered! Graduated out of your Mistake Notebook.', 'success');
+              } else if (record) {
+                toast('Great! Scheduled for review again in 7 days.', 'success');
+              }
+            })
+            .catch(() => {});
+        }
       } else {
         if (settings.soundEnabled) playWrongSound();
         setShakingOpt(opt);
         setTimeout(() => setShakingOpt(null), 400);
+        // v2 Auto-capture into Mistake Notebook (resets consecutiveCorrect & +3 days)
+        recordWrongMistake(user, {
+          quizId: currentQ.sourceQuizId,
+          qId: currentQ.sourceQuestionId,
+          subject: currentQ.sourceSubject,
+          topic: currentQ.topic,
+          year: currentQ.year,
+        })
+          .then((rec) => {
+            setMistakeTags((prev) => ({ ...prev, [rec.id]: rec.mistakeTag }));
+          })
+          .catch(() => {});
       }
     },
-    [currentQ, progress, elapsedSec, safeSlideIdx, persistProgressDebounced, settings],
+    [
+      currentQ,
+      progress,
+      user,
+      examMode,
+      submitted,
+      elapsedSec,
+      safeSlideIdx,
+      persistProgressDebounced,
+      settings,
+      isMistakesMode,
+      deckKind,
+      toast,
+    ],
   );
+
+  const handleClearExamChoice = () => {
+    if (!currentQ || !progress || !examMode || submitted) return;
+    const nextAnswers = { ...progress.answers };
+    delete nextAnswers[currentQ.id];
+    setProgress({ ...progress, answers: nextAnswers, updatedAt: Date.now() });
+  };
+
+  const handleToggleMarkForReview = () => {
+    if (!currentQ || !progress) return;
+    const cur = { ...(progress.markedForReview ?? {}) };
+    if (cur[currentQ.id]) delete cur[currentQ.id];
+    else cur[currentQ.id] = true;
+    setProgress({ ...progress, markedForReview: cur, updatedAt: Date.now() });
+  };
+
+  const handleSubmitMockExam = async () => {
+    if (!user || !meta || !progress) return;
+    setSubmitModalOpen(false);
+    setSubmitted(true);
+
+    const answers = progress.answers;
+    const finalStats = computeQuizStats(questions, answers);
+    const maxScore = questions.length * 4;
+    const accuracy =
+      finalStats.attempted > 0 ? Math.round((finalStats.correct / finalStats.attempted) * 100) : 0;
+
+    // Build subject breakdown
+    const subjMap = new Map<Subject, SubjectBreakdownItem>();
+    for (const q of questions) {
+      const s = q.sourceSubject;
+      const item = subjMap.get(s) ?? {
+        subject: s,
+        total: 0,
+        attempted: 0,
+        correct: 0,
+        wrong: 0,
+        score: 0,
+      };
+      item.total += 1;
+      const picked = answers[q.id];
+      if (picked) {
+        item.attempted += 1;
+        if (picked === q.answer) {
+          item.correct += 1;
+          item.score += 4;
+        } else {
+          item.wrong += 1;
+          item.score -= 1;
+        }
+      }
+      subjMap.set(s, item);
+    }
+
+    const attempt: MockAttemptRecord = {
+      id: `mock-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: meta.title,
+      totalQs: questions.length,
+      score: finalStats.score,
+      maxScore,
+      accuracy,
+      subjectBreakdown: Array.from(subjMap.values()),
+      timeSpentSec: elapsedSec,
+      examMode: true,
+      createdAt: Date.now(),
+    };
+
+    setLastMockResult(attempt);
+    await saveMockAttempt(user, attempt).catch(() => {});
+
+    // Record daily logs & mistakes for all answered questions
+    for (const q of questions) {
+      const picked = answers[q.id];
+      if (!picked) continue;
+      const ok = picked === q.answer;
+      recordDailyAnswer(user, ok).catch(() => {});
+      if (!ok) {
+        recordWrongMistake(user, {
+          quizId: q.sourceQuizId,
+          qId: q.sourceQuestionId,
+          subject: q.sourceSubject,
+          topic: q.topic,
+          year: q.year,
+        }).catch(() => {});
+      }
+    }
+
+    if (settings.confettiEnabled && finalStats.score > 0) {
+      confetti({
+        particleCount: 90,
+        spread: 75,
+        origin: { y: 0.6 },
+        colors: ['#059669', '#10B981', '#34D399', '#FBBF24'],
+      });
+    }
+    if (settings.soundEnabled) playCorrectSound();
+    toast(`Mock test submitted! Score: ${finalStats.score} / ${maxScore}`, 'success');
+  };
+
+  const handleTagMistake = async (tag: MistakeTag) => {
+    if (!user || !currentQ) return;
+    const mId = mistakeDocId(currentQ.sourceQuizId, currentQ.sourceQuestionId);
+    const nextTag = mistakeTags[mId] === tag ? null : tag;
+    setMistakeTags((prev) => ({ ...prev, [mId]: nextTag }));
+    try {
+      await setMistakeTag(user, {
+        quizId: currentQ.sourceQuizId,
+        qId: currentQ.sourceQuestionId,
+        subject: currentQ.sourceSubject,
+        topic: currentQ.topic,
+        year: currentQ.year,
+        tag: nextTag,
+      });
+      toast(nextTag ? `Tagged as "${nextTag}"` : 'Mistake tag cleared');
+    } catch {
+      toast('Could not save mistake tag.', 'error');
+    }
+  };
+
+  const handleExplainHinglish = async () => {
+    if (!user || !currentQ) return;
+    setHinglishError('');
+
+    // Smart cache hit: zero API call!
+    if (currentQ.hinglishExplanation) {
+      setHinglishOpen((v) => !v);
+      return;
+    }
+
+    setHinglishLoading(true);
+    setHinglishOpen(true);
+    try {
+      const res = await explainInHinglishWithFallback({
+        apiKey: settings.geminiApiKey || undefined,
+        model: settings.geminiModel || undefined,
+        payload: {
+          question: currentQ.question,
+          options: currentQ.options,
+          correctOption: currentQ.answer,
+          existingExplanation: currentQ.explanation,
+          subject: currentQ.sourceSubject,
+          topic: currentQ.topic,
+        },
+      });
+
+      const patch = {
+        hinglishExplanation: res.hinglishExplanation,
+        memoryTrick: res.memoryTrick,
+      };
+      setQuestions((prev) =>
+        prev.map((q) => (q.id === currentQ.id ? { ...q, ...patch } : q)),
+      );
+      // Persist back to source question document in Firestore / IndexedDB
+      await updateQuestionCacheFields(
+        user,
+        currentQ.sourceQuizId,
+        currentQ.sourceQuestionId,
+        patch,
+      ).catch(() => {});
+      toast('Saved Hinglish explanation & trick for instant future reuse.', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not load Hinglish explanation.';
+      setHinglishError(msg);
+    } finally {
+      setHinglishLoading(false);
+    }
+  };
 
   const handleToggleBookmark = useCallback(() => {
     if (!currentQ || !progress) return;
     const nextBookmarks = { ...progress.bookmarks };
-    if (nextBookmarks[currentQ.id]) {
-      delete nextBookmarks[currentQ.id];
-    } else {
-      nextBookmarks[currentQ.id] = true;
-    }
+    if (nextBookmarks[currentQ.id]) delete nextBookmarks[currentQ.id];
+    else nextBookmarks[currentQ.id] = true;
     const nextProgress: QuizProgress = {
       ...progress,
       bookmarks: nextBookmarks,
@@ -271,6 +631,7 @@ function QuizPlayerInner() {
       quizId: meta.id,
       answers: {},
       bookmarks: {},
+      markedForReview: {},
       timeSpentSec: 0,
       lastIndex: 0,
       updatedAt: Date.now(),
@@ -281,14 +642,18 @@ function QuizPlayerInner() {
     setSlideIdx(0);
     setShowExplanation(false);
     setResetOpen(false);
+    setSubmitted(false);
+    setLastMockResult(null);
     setStatusFilter('all');
     setTopicFilter('ALL');
     setYearFilter('ALL');
-    await saveProgress(user, fresh, { attempted: 0, correct: 0, wrong: 0, score: 0 });
+    if (deckKind === 'quiz') {
+      await saveProgress(user, fresh, { attempted: 0, correct: 0, wrong: 0, score: 0 });
+    }
     toast('Quiz progress reset cleanly.');
   };
 
-  // Keyboard shortcuts: Arrows, 1-4, B (bookmark), H (explanation)
+  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -308,13 +673,13 @@ function QuizPlayerInner() {
         handleSelectOption(Number(e.key) as OptionNumber);
       } else if (e.key.toLowerCase() === 'b') {
         handleToggleBookmark();
-      } else if (e.key.toLowerCase() === 'h') {
+      } else if (e.key.toLowerCase() === 'h' && (!examMode || submitted)) {
         setShowExplanation((v) => !v);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [safeSlideIdx, goToIndex, handleSelectOption, handleToggleBookmark]);
+  }, [safeSlideIdx, goToIndex, handleSelectOption, handleToggleBookmark, examMode, submitted]);
 
   const handleTouchStart = (e: React.TouchEvent) => {
     touchStartXRef.current = e.touches[0].clientX;
@@ -360,6 +725,12 @@ function QuizPlayerInner() {
 
   const pickedAnswer = currentQ ? progress.answers[currentQ.id] : undefined;
   const isBookmarked = currentQ ? Boolean(progress.bookmarks[currentQ.id]) : false;
+  const isMarkedReview = currentQ ? Boolean(progress.markedForReview?.[currentQ.id]) : false;
+  const isWrongRevealed = Boolean(currentQ && isAnswerRevealed && pickedAnswer !== currentQ.answer);
+  const currentMistakeId = currentQ
+    ? mistakeDocId(currentQ.sourceQuizId, currentQ.sourceQuestionId)
+    : '';
+  const activeTag = currentMistakeId ? (mistakeTags[currentMistakeId] ?? null) : null;
 
   const timerDisplay =
     timerMode === 'practice'
@@ -370,20 +741,29 @@ function QuizPlayerInner() {
   const timerWarn =
     (timerMode === '45s' || timerMode === '60s') && perQRemaining <= 10 && !pickedAnswer;
 
+  const answeredCount = Object.keys(progress.answers).length;
+
   return (
     <div className="flex min-h-screen flex-col bg-canvas">
       <TopNav
-        backHref="/"
-        backLabel="Library"
+        backHref={deckKind === 'mistakes' ? '/mistakes/' : deckKind === 'mock' ? '/mock-builder/' : '/'}
+        backLabel={deckKind === 'mistakes' ? 'Mistakes' : deckKind === 'mock' ? 'Mocks' : 'Library'}
         rightSlot={
           <div className="flex items-center gap-1.5">
-            <span
-              className="hidden items-center gap-1 rounded-lg border border-line bg-canvas px-2.5 py-1 font-mono text-xs font-semibold text-ink md:inline-flex"
-              title="Current NEET Score (+4 / -1)"
-            >
-              <span className="text-accent">{stats.score}</span>
-              <span className="text-ink-muted">/ {questions.length * 4}</span>
-            </span>
+            {!examMode || submitted ? (
+              <span
+                className="hidden items-center gap-1 rounded-lg border border-line bg-canvas px-2.5 py-1 font-mono text-xs font-semibold text-ink md:inline-flex"
+                title="Current NEET Score (+4 / -1)"
+              >
+                <span className="text-accent">{stats.score}</span>
+                <span className="text-ink-muted">/ {questions.length * 4}</span>
+              </span>
+            ) : (
+              <span className="hidden items-center gap-1 rounded-lg border border-line bg-canvas px-2.5 py-1 font-mono text-xs font-semibold text-ink-secondary md:inline-flex">
+                <ShieldCheck className="h-3.5 w-3.5 text-accent" />
+                Exam Mode
+              </span>
+            )}
 
             <button
               type="button"
@@ -411,18 +791,36 @@ function QuizPlayerInner() {
               <span className="hidden sm:inline">Palette</span>
             </button>
 
-            <Link
-              href={`/scorecard/?id=${encodeURIComponent(meta.id)}`}
-              className="inline-flex h-8 items-center gap-1 rounded-lg bg-accent px-2.5 text-xs font-semibold text-white transition hover:bg-accent-hover"
-            >
-              <BarChart3 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Scorecard</span>
-            </Link>
+            {examMode && !submitted ? (
+              <button
+                type="button"
+                onClick={() => setSubmitModalOpen(true)}
+                className="inline-flex h-8 items-center gap-1 rounded-lg bg-accent px-2.5 text-xs font-semibold text-white transition hover:bg-accent-hover"
+              >
+                <Send className="h-3.5 w-3.5" />
+                <span>Submit</span>
+              </button>
+            ) : deckKind === 'quiz' ? (
+              <Link
+                href={`/scorecard/?id=${encodeURIComponent(meta.id)}`}
+                className="inline-flex h-8 items-center gap-1 rounded-lg bg-accent px-2.5 text-xs font-semibold text-white transition hover:bg-accent-hover"
+              >
+                <BarChart3 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Scorecard</span>
+              </Link>
+            ) : (
+              <Link
+                href={deckKind === 'mock' ? '/mock-builder/' : '/mistakes/'}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-xs font-semibold text-ink hover:bg-subtle"
+              >
+                <span>Done</span>
+              </Link>
+            )}
           </div>
         }
       />
 
-      {/* Slim control strip: Timer mode, Filters, Reset */}
+      {/* Slim control strip: Timer mode, Highlight Traps, Filters, Reset */}
       <div className="border-b border-line bg-surface/70">
         <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-5">
           <div className="flex min-w-0 items-center gap-2">
@@ -432,6 +830,23 @@ function QuizPlayerInner() {
           </div>
 
           <div className="flex items-center gap-1.5">
+            {/* Highlight Traps Toggle */}
+            <button
+              type="button"
+              onClick={() =>
+                updateSettings({ ...settings, highlightTraps: !highlightTraps })
+              }
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition ${
+                highlightTraps
+                  ? 'border-pyq-border bg-pyq-bg text-pyq-text'
+                  : 'border-line bg-canvas text-ink-secondary hover:bg-subtle'
+              }`}
+              title="Highlight high-risk NEET trap words (NOT, INCORRECT, EXCEPT, ONLY...)"
+            >
+              <Highlighter className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Traps</span>
+            </button>
+
             {/* Timer Pill */}
             <div
               className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs ${
@@ -553,6 +968,33 @@ function QuizPlayerInner() {
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
       >
+        {/* Submitted Exam Summary Banner */}
+        {examMode && submitted && lastMockResult ? (
+          <div className="mb-4 rounded-2xl border border-correct-border bg-correct-bg p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-correct-text">
+                  Mock Test Submitted
+                </p>
+                <p className="mt-1 font-mono text-2xl font-bold text-correct-text">
+                  {lastMockResult.score} / {lastMockResult.maxScore}{' '}
+                  <span className="text-sm font-medium">({lastMockResult.accuracy}% accuracy)</span>
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 text-xs">
+                {lastMockResult.subjectBreakdown.map((sb) => (
+                  <span
+                    key={sb.subject}
+                    className="rounded-lg border border-correct-border/40 bg-surface px-2.5 py-1 font-mono text-ink"
+                  >
+                    {sb.subject}: <strong>{sb.score}</strong> ({sb.correct}✓/{sb.wrong}✗)
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         {!currentQ ? (
           <div className="my-auto rounded-2xl border border-line bg-surface px-6 py-16 text-center">
             <p className="font-display text-lg font-semibold text-ink">
@@ -628,29 +1070,53 @@ function QuizPlayerInner() {
                     ) : null}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={handleToggleBookmark}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                      isBookmarked
-                        ? 'border-pyq-border bg-pyq-bg text-pyq-text'
-                        : 'border-line bg-canvas text-ink-secondary hover:bg-subtle hover:text-ink'
-                    }`}
-                    title="Bookmark / Doubt (Shortcut: B)"
-                  >
-                    <Bookmark
-                      className={`h-3.5 w-3.5 ${isBookmarked ? 'fill-current' : ''}`}
-                    />
-                    <span>{isBookmarked ? 'Saved Doubt' : 'Bookmark'}</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {examMode && !submitted ? (
+                      <button
+                        type="button"
+                        onClick={handleToggleMarkForReview}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                          isMarkedReview
+                            ? 'border-sky-400 bg-sky-50 text-sky-700 dark:border-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
+                            : 'border-line bg-canvas text-ink-secondary hover:bg-subtle'
+                        }`}
+                      >
+                        <Flag className={`h-3.5 w-3.5 ${isMarkedReview ? 'fill-current' : ''}`} />
+                        <span className="hidden sm:inline">
+                          {isMarkedReview ? 'For Review' : 'Review'}
+                        </span>
+                      </button>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      onClick={handleToggleBookmark}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                        isBookmarked
+                          ? 'border-pyq-border bg-pyq-bg text-pyq-text'
+                          : 'border-line bg-canvas text-ink-secondary hover:bg-subtle hover:text-ink'
+                      }`}
+                      title="Bookmark / Doubt (Shortcut: B)"
+                    >
+                      <Bookmark
+                        className={`h-3.5 w-3.5 ${isBookmarked ? 'fill-current' : ''}`}
+                      />
+                      <span className="hidden sm:inline">
+                        {isBookmarked ? 'Saved Doubt' : 'Bookmark'}
+                      </span>
+                    </button>
+                  </div>
                 </div>
 
-                {/* Question Body */}
+                {/* Question Body with KaTeX + Trap-Word Highlighter */}
                 <div className="mb-5">
                   <div className="mb-2 font-mono text-xs font-semibold text-ink-muted">
                     Q{currentQ.qNum}
                   </div>
-                  <FormattedQuestion text={currentQ.question} />
+                  <FormattedQuestion
+                    text={currentQ.question}
+                    highlightTraps={highlightTraps}
+                  />
                 </div>
 
                 {/* Optional Cropped Diagram or OMR Full Page */}
@@ -672,23 +1138,27 @@ function QuizPlayerInner() {
                     const optNum = (i + 1) as OptionNumber;
                     const isPicked = pickedAnswer === optNum;
                     const isCorrectOpt = currentQ.answer === optNum;
-                    const revealed = Boolean(pickedAnswer);
+                    const revealed = isAnswerRevealed;
+                    const neutralExamPicked = examMode && !submitted && isPicked;
 
                     let optionClasses =
                       'border-line bg-canvas text-ink hover:border-accent/60 hover:bg-accent-soft/30';
                     let badgeClasses = 'border-line bg-surface text-ink-secondary';
 
-                    if (revealed) {
+                    if (neutralExamPicked) {
+                      optionClasses =
+                        'border-slate-500 bg-slate-100 text-slate-900 dark:border-slate-400 dark:bg-slate-800 dark:text-slate-100';
+                      badgeClasses =
+                        'border-slate-600 bg-slate-700 text-white dark:bg-slate-200 dark:text-slate-900';
+                    } else if (revealed) {
                       if (isCorrectOpt) {
                         optionClasses =
                           'border-correct-border bg-correct-bg text-correct-text';
-                        badgeClasses =
-                          'border-correct-border bg-accent text-white';
+                        badgeClasses = 'border-correct-border bg-accent text-white';
                       } else if (isPicked && !isCorrectOpt) {
                         optionClasses =
                           'border-wrong-border bg-wrong-bg text-wrong-text';
-                        badgeClasses =
-                          'border-wrong-border bg-rose-600 text-white';
+                        badgeClasses = 'border-wrong-border bg-rose-600 text-white';
                       } else {
                         optionClasses = 'border-line bg-canvas/60 text-ink-muted opacity-75';
                       }
@@ -710,7 +1180,7 @@ function QuizPlayerInner() {
                           {optNum}
                         </span>
                         <span className="flex-1 text-[14.5px] font-medium leading-snug sm:text-[15px]">
-                          {optText}
+                          <FormattedStem text={optText} />
                         </span>
                         {revealed && isCorrectOpt ? (
                           <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-accent px-1.5 py-0.5 font-mono text-[11px] font-bold text-white">
@@ -727,38 +1197,146 @@ function QuizPlayerInner() {
                   })}
                 </div>
 
-                {/* Toggleable NCERT Explanation Drawer */}
-                <div className="mt-6 border-t border-line pt-4">
-                  <button
-                    type="button"
-                    onClick={() => setShowExplanation((v) => !v)}
-                    className="inline-flex items-center gap-2 rounded-lg border border-line bg-canvas px-3.5 py-2 text-xs font-semibold text-ink transition hover:bg-subtle"
-                  >
-                    <Lightbulb className="h-3.5 w-3.5 text-pyq-text" />
-                    {showExplanation
-                      ? 'Hide Answer Key & NCERT Explanation'
-                      : 'Show Answer Key & NCERT Explanation'}
-                    <span className="ml-1 hidden font-mono text-[10px] text-ink-muted sm:inline">
-                      [H]
-                    </span>
-                  </button>
+                {/* Exam Mode clear answer helper */}
+                {examMode && !submitted && pickedAnswer ? (
+                  <div className="mt-3 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={handleClearExamChoice}
+                      className="text-xs font-medium text-ink-muted hover:text-ink hover:underline"
+                    >
+                      Clear response
+                    </button>
+                  </div>
+                ) : null}
 
-                  {showExplanation ? (
-                    <div className="mt-3 rounded-xl border border-accent/25 bg-accent-soft/40 p-4 text-sm leading-relaxed text-ink">
-                      <div className="mb-1.5 flex items-center gap-2">
-                        <span className="rounded bg-accent px-2 py-0.5 font-mono text-[11px] font-bold text-white">
-                          Official Answer: Option ({currentQ.answer})
+                {/* v2 Compact 1-Tap Mistake Tagging strip (shown right below wrong feedback) */}
+                {isWrongRevealed ? (
+                  <div className="mt-4 rounded-xl border border-wrong-border/50 bg-wrong-bg/60 p-3">
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-wrong-text">
+                        Added to Mistake Notebook (review in 3d) — why did you miss it?
+                      </span>
+                      {activeTag ? (
+                        <span className="rounded bg-surface px-2 py-0.5 font-mono text-[10px] font-semibold text-ink">
+                          {activeTag}
                         </span>
-                        <span className="text-xs font-medium text-ink-secondary">
-                          {currentQ.topic}
-                        </span>
-                      </div>
-                      <p className="mt-2 text-[14.5px] leading-[1.65] text-ink">
-                        {currentQ.explanation || 'No explanation provided for this question yet.'}
-                      </p>
+                      ) : null}
                     </div>
-                  ) : null}
-                </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {MISTAKE_TAGS.map((tag) => {
+                        const selected = activeTag === tag;
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => handleTagMistake(tag)}
+                            className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                              selected
+                                ? 'border-rose-600 bg-rose-600 text-white'
+                                : 'border-wrong-border/50 bg-surface text-ink-secondary hover:bg-subtle hover:text-ink'
+                            }`}
+                          >
+                            {tag}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* Toggleable NCERT Explanation + Hinglish AI Tutor (hidden during active Exam Mode) */}
+                {!examMode || submitted ? (
+                  <div className="mt-6 border-t border-line pt-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowExplanation((v) => !v)}
+                        className="inline-flex items-center gap-2 rounded-lg border border-line bg-canvas px-3.5 py-2 text-xs font-semibold text-ink transition hover:bg-subtle"
+                      >
+                        <Lightbulb className="h-3.5 w-3.5 text-pyq-text" />
+                        {showExplanation
+                          ? 'Hide Answer Key & NCERT Explanation'
+                          : 'Show Answer Key & NCERT Explanation'}
+                        <span className="ml-1 hidden font-mono text-[10px] text-ink-muted sm:inline">
+                          [H]
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={hinglishLoading}
+                        onClick={handleExplainHinglish}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-accent/35 bg-accent-soft px-3.5 py-2 text-xs font-semibold text-accent transition hover:opacity-90 disabled:opacity-60"
+                      >
+                        {hinglishLoading ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5" />
+                        )}
+                        {currentQ.hinglishExplanation
+                          ? hinglishOpen
+                            ? 'Hide Hinglish + Trick'
+                            : 'Hinglish + Trick (Cached)'
+                          : 'Explain in Hinglish + Trick'}
+                      </button>
+                    </div>
+
+                    {showExplanation ? (
+                      <div className="mt-3 rounded-xl border border-accent/25 bg-accent-soft/40 p-4 text-sm leading-relaxed text-ink">
+                        <div className="mb-1.5 flex items-center gap-2">
+                          <span className="rounded bg-accent px-2 py-0.5 font-mono text-[11px] font-bold text-white">
+                            Official Answer: Option ({currentQ.answer})
+                          </span>
+                          <span className="text-xs font-medium text-ink-secondary">
+                            {currentQ.topic}
+                          </span>
+                        </div>
+                        <p className="mt-2 text-[14.5px] leading-[1.65] text-ink">
+                          <FormattedStem
+                            text={
+                              currentQ.explanation ||
+                              'No explanation provided for this question yet.'
+                            }
+                          />
+                        </p>
+                      </div>
+                    ) : null}
+
+                    {/* Hinglish + Memory Trick Panel */}
+                    {hinglishOpen ? (
+                      <div className="mt-3 rounded-xl border border-pyq-border bg-pyq-bg/60 p-4 text-sm leading-relaxed text-ink">
+                        <div className="mb-1.5 flex items-center justify-between">
+                          <span className="inline-flex items-center gap-1.5 font-display text-xs font-bold uppercase tracking-wide text-pyq-text">
+                            <Sparkles className="h-3.5 w-3.5" /> Hinglish Tutor + NEET Trick
+                          </span>
+                        </div>
+                        {hinglishLoading ? (
+                          <p className="flex items-center gap-2 text-xs text-ink-secondary">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+                            Generating simple Hinglish explanation & memory trick...
+                          </p>
+                        ) : hinglishError ? (
+                          <p className="text-xs text-wrong-text">{hinglishError}</p>
+                        ) : (
+                          <div className="space-y-2.5">
+                            <p className="text-[14.5px] leading-[1.65] text-ink">
+                              <FormattedStem text={currentQ.hinglishExplanation || ''} />
+                            </p>
+                            {currentQ.memoryTrick ? (
+                              <div className="rounded-lg border border-pyq-border bg-surface px-3 py-2 text-xs font-medium text-ink">
+                                <span className="mr-1.5 font-semibold text-pyq-text">
+                                  Memory Trick:
+                                </span>
+                                <FormattedStem text={currentQ.memoryTrick} />
+                              </div>
+                            ) : null}
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
               </motion.article>
             </AnimatePresence>
 
@@ -775,10 +1353,29 @@ function QuizPlayerInner() {
               </button>
 
               <p className="hidden text-center text-xs text-ink-muted sm:block">
-                Keys: <kbd className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px]">1–4</kbd> answer ·{' '}
-                <kbd className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px]">← →</kbd> slide ·{' '}
-                <kbd className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px]">B</kbd> bookmark ·{' '}
-                <kbd className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px]">H</kbd> hint
+                Keys:{' '}
+                <kbd className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px]">
+                  1–4
+                </kbd>{' '}
+                answer ·{' '}
+                <kbd className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px]">
+                  ← →
+                </kbd>{' '}
+                slide ·{' '}
+                <kbd className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px]">
+                  B
+                </kbd>{' '}
+                bookmark
+                {!examMode || submitted ? (
+                  <>
+                    {' '}
+                    ·{' '}
+                    <kbd className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px]">
+                      H
+                    </kbd>{' '}
+                    hint
+                  </>
+                ) : null}
               </p>
 
               {safeSlideIdx < deck.length - 1 ? (
@@ -790,13 +1387,30 @@ function QuizPlayerInner() {
                   Next Slide
                   <ChevronRight className="h-4 w-4" />
                 </button>
-              ) : (
+              ) : examMode && !submitted ? (
+                <button
+                  type="button"
+                  onClick={() => setSubmitModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-accent-hover"
+                >
+                  <Send className="h-4 w-4" />
+                  Submit Mock Test
+                </button>
+              ) : deckKind === 'quiz' ? (
                 <Link
                   href={`/scorecard/?id=${encodeURIComponent(meta.id)}`}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-accent-hover"
                 >
                   <BarChart3 className="h-4 w-4" />
                   Finish & Scorecard
+                </Link>
+              ) : (
+                <Link
+                  href={deckKind === 'mock' ? '/mock-builder/' : '/mistakes/'}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-accent-hover"
+                >
+                  <Check className="h-4 w-4" />
+                  Finish Session
                 </Link>
               )}
             </div>
@@ -822,7 +1436,8 @@ function QuizPlayerInner() {
                   NEET CBT Palette
                 </h2>
                 <p className="text-xs text-ink-muted">
-                  {stats.attempted}/{questions.length} attempted · Score {stats.score}
+                  {answeredCount}/{questions.length} answered
+                  {!examMode || submitted ? ` · Score ${stats.score}` : ' · Exam Mode'}
                 </p>
               </div>
               <button
@@ -835,12 +1450,25 @@ function QuizPlayerInner() {
             </div>
 
             <div className="mb-3 grid grid-cols-2 gap-1.5 text-[11px] text-ink-secondary">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-3 w-3 rounded border border-correct-border bg-correct-bg" /> Correct ({stats.correct})
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-3 w-3 rounded border border-wrong-border bg-wrong-bg" /> Wrong ({stats.wrong})
-              </span>
+              {examMode && !submitted ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-3 w-3 rounded border border-slate-500 bg-slate-200 dark:bg-slate-700" /> Answered
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-3 w-3 rounded border border-sky-400 bg-sky-100 dark:bg-sky-900" /> For Review
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-3 w-3 rounded border border-correct-border bg-correct-bg" /> Correct ({stats.correct})
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-3 w-3 rounded border border-wrong-border bg-wrong-bg" /> Wrong ({stats.wrong})
+                  </span>
+                </>
+              )}
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-3 w-3 rounded border-2 border-pyq-text bg-canvas" /> Bookmarked
               </span>
@@ -853,10 +1481,19 @@ function QuizPlayerInner() {
               {deck.map((q, idx) => {
                 const picked = progress.answers[q.id];
                 const bm = Boolean(progress.bookmarks[q.id]);
+                const rev = Boolean(progress.markedForReview?.[q.id]);
                 const isCurrent = idx === safeSlideIdx;
 
                 let cellCls = 'border-line bg-canvas text-ink-secondary hover:bg-subtle';
-                if (picked) {
+                if (examMode && !submitted) {
+                  if (rev) {
+                    cellCls =
+                      'border-sky-400 bg-sky-50 text-sky-700 dark:border-sky-700 dark:bg-sky-950/60 dark:text-sky-300';
+                  } else if (picked) {
+                    cellCls =
+                      'border-slate-500 bg-slate-200 text-slate-900 dark:border-slate-400 dark:bg-slate-700 dark:text-slate-100';
+                  }
+                } else if (picked) {
                   cellCls =
                     picked === q.answer
                       ? 'border-correct-border bg-correct-bg text-correct-text'
@@ -898,6 +1535,16 @@ function QuizPlayerInner() {
         destructive
         onCancel={() => setResetOpen(false)}
         onConfirm={handleResetQuiz}
+      />
+
+      <ConfirmModal
+        open={submitModalOpen}
+        title="Submit Mock Test now?"
+        description={`You have answered ${answeredCount} of ${questions.length} questions (${questions.length - answeredCount} unattempted). Submitting will lock answers and reveal your +4 / -1 score.`}
+        confirmLabel="Submit Mock Test"
+        destructive={false}
+        onCancel={() => setSubmitModalOpen(false)}
+        onConfirm={handleSubmitMockExam}
       />
     </div>
   );

@@ -91,6 +91,7 @@ STRICT RULES:
 5. Set "hasDiagram" to true whenever the question references a figure, diagram, graph, pedigree, circuit, chemical structure, or "given below" visual.
 6. Set "pageNumber" to the exact PDF page number (${pagesList}) where the question appears.
 7. CRITICAL — EXPLANATION QUALITY: Write a UNIQUE, concise, question-specific NCERT-grounded explanation (2–3 sentences) specifically explaining WHY that exact option is correct (and contrasting distractors when helpful). NEVER repeat a generic chapter summary across multiple questions.
+8. MATH & CHEMISTRY FORMULAS: Emit mathematical equations, fractions, exponents, roots, vectors, Greek symbols, and chemical reactions/formulas in clean inline KaTeX LaTeX wrapped in single dollar signs (e.g., $\frac{1}{2}mv^2$, $E = mc^2$, $2\text{H}_2 + \text{O}_2 \rightarrow 2\text{H}_2\text{O}$, $\Delta G = \Delta H - T\Delta S$). Do NOT wrap plain English words or option numbers in $.
 ${keySection}
 Ignore headers, footers, page numbers, watermarks, and answer-key-only grids at the bottom of the page. Return ONLY valid JSON conforming to the schema.`;
 }
@@ -343,3 +344,131 @@ export async function parsePdfBatchWithRetry(params: {
 
   return [];
 }
+
+// ============================================================
+// v2.0 Upgrade 3: Slide-Level Hinglish AI Tutor + Memory Trick
+// ============================================================
+
+export interface HinglishRequestPayload {
+  question: string;
+  options: string[];
+  correctOption: number;
+  existingExplanation: string;
+  subject: Subject;
+  topic: string;
+}
+
+export interface HinglishTutorResult {
+  hinglishExplanation: string;
+  memoryTrick: string;
+  modelUsed?: string;
+}
+
+export const HINGLISH_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    hinglishExplanation: { type: Type.STRING },
+    memoryTrick: { type: Type.STRING },
+  },
+  required: ['hinglishExplanation', 'memoryTrick'],
+};
+
+export function buildHinglishPrompt(payload: HinglishRequestPayload): string {
+  const optionsText = payload.options
+    .map((o, i) => `(${i + 1}) ${o}`)
+    .join('\n');
+
+  return `You are a friendly, sharp NEET (${payload.subject}) teacher explaining a question to an Indian student in simple **Hinglish** (Roman Hindi mixed naturally with English scientific terms — never Devanagari script).
+
+Topic: ${payload.topic}
+Question:
+${payload.question}
+
+Options:
+${optionsText}
+
+Official Correct Option: (${payload.correctOption})
+Existing NCERT Explanation: ${payload.existingExplanation || 'Not provided'}
+
+Return JSON with:
+1. "hinglishExplanation": Clear, step-by-step Hinglish explanation (3–5 short sentences) focused specifically on THIS question — why option (${payload.correctOption}) is right and why the tricky distractor(s) are wrong. Use inline $...$ LaTeX only for math/chemistry formulas if needed.
+2. "memoryTrick": One crisp, unforgettable 1-line NEET mnemonic, shortcut, or NCERT comparison tip so the student never misses this concept again.`;
+}
+
+export async function explainInHinglishWithFallback(params: {
+  payload: HinglishRequestPayload;
+  apiKey?: string;
+  model?: string;
+}): Promise<HinglishTutorResult> {
+  const isStaticBuild = Boolean(
+    process.env.NEXT_PUBLIC_BASE_PATH !== undefined &&
+      typeof window !== 'undefined' &&
+      window.location.hostname.endsWith('github.io'),
+  );
+
+  const callDirect = async (): Promise<HinglishTutorResult> => {
+    if (!params.apiKey) {
+      throw new Error(
+        'Add your free Google AI Studio Gemini API Key in Settings to use the Hinglish AI Tutor.',
+      );
+    }
+    const ai = new GoogleGenAI({ apiKey: params.apiKey });
+    const prompt = buildHinglishPrompt(params.payload);
+    const { response, modelUsed } = await generateContentWithModelFallback(ai, {
+      preferredModel: params.model,
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: HINGLISH_RESPONSE_SCHEMA,
+        temperature: 0.35,
+      },
+    });
+    const parsed = JSON.parse(response.text || '{}') as {
+      hinglishExplanation?: string;
+      memoryTrick?: string;
+    };
+    return {
+      hinglishExplanation: (parsed.hinglishExplanation || '').trim(),
+      memoryTrick: (parsed.memoryTrick || '').trim(),
+      modelUsed,
+    };
+  };
+
+  if (isStaticBuild && params.apiKey) {
+    return callDirect();
+  }
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (params.apiKey) headers['x-gemini-api-key'] = params.apiKey;
+  if (params.model) headers['x-gemini-model'] = params.model;
+
+  const res = await fetch('/api/explain-hinglish', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ ...params.payload, model: params.model }),
+  });
+
+  if (res.status === 405) {
+    return callDirect();
+  }
+
+  if (!res.ok) {
+    const contentType = res.headers.get('content-type') || '';
+    if (res.status === 404 && !contentType.includes('application/json')) {
+      return callDirect();
+    }
+    let msg = `HTTP ${res.status}`;
+    if (contentType.includes('application/json')) {
+      try {
+        const json = await res.json();
+        if (json?.error) msg = json.error;
+      } catch {
+        // ignore parse error
+      }
+    }
+    throw new Error(msg);
+  }
+
+  return (await res.json()) as HinglishTutorResult;
+}
+

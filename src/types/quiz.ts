@@ -19,6 +19,9 @@ export interface QuizQuestion {
   imageDataUri?: string;
   pageNumber: number;
   hasDiagram: boolean;
+  /** v2 optional cached AI Hinglish explanation & NEET memory trick */
+  hinglishExplanation?: string;
+  memoryTrick?: string;
 }
 
 export interface QuizStats {
@@ -51,6 +54,10 @@ export interface QuizProgress {
   timeSpentSec: number;
   lastIndex: number;
   updatedAt: number;
+  /** v2 optional Exam Mode & Mark-for-Review fields */
+  markedForReview?: Record<string, boolean>;
+  examMode?: boolean;
+  submittedAt?: number;
 }
 
 export interface FullQuizBundle {
@@ -75,6 +82,9 @@ export interface AppSettings {
   soundEnabled: boolean;
   confettiEnabled: boolean;
   defaultTimerMode: TimerMode;
+  /** v2 optional preferences */
+  dailyTarget?: number;
+  highlightTraps?: boolean;
 }
 
 export type TimerMode = 'practice' | '45s' | '60s' | 'full';
@@ -122,4 +132,114 @@ export interface DraftQuizPayload {
   /** Stored only transiently in memory/IndexedDB for Verification Studio cropping & OMR mode */
   pdfPages?: Record<number, string>;
   createdAt: number;
+}
+
+// ============================================================
+// v2.0 Upgrade Types (all backward-compatible / optional)
+// ============================================================
+
+export type MistakeTag =
+  | 'Silly Mistake'
+  | 'Forgot NCERT Line'
+  | 'Calculation Error'
+  | 'Concept Weak';
+
+export const MISTAKE_TAGS: readonly MistakeTag[] = [
+  'Silly Mistake',
+  'Forgot NCERT Line',
+  'Calculation Error',
+  'Concept Weak',
+];
+
+export interface MistakeRecord {
+  /** Document ID: `${quizId}_${qId}` */
+  id: string;
+  quizId: string;
+  qId: string;
+  subject: Subject;
+  topic: string;
+  year?: string;
+  wrongCount: number;
+  consecutiveCorrect: number;
+  mistakeTag: MistakeTag | null;
+  /** Epoch milliseconds (stored as Firestore Timestamp or number safely normalized on read) */
+  nextReviewAt: number;
+  mastered: boolean;
+  updatedAt: number;
+}
+
+export interface SubjectBreakdownItem {
+  subject: Subject;
+  total: number;
+  attempted: number;
+  correct: number;
+  wrong: number;
+  score: number;
+}
+
+export interface MockAttemptRecord {
+  id: string;
+  title: string;
+  totalQs: number;
+  score: number;
+  maxScore: number;
+  accuracy: number;
+  subjectBreakdown: SubjectBreakdownItem[];
+  timeSpentSec: number;
+  examMode: boolean;
+  createdAt: number;
+}
+
+export interface DailyLogRecord {
+  /** YYYY-MM-DD in local timezone */
+  dateKey: string;
+  solved: number;
+  correct: number;
+  wrong: number;
+  updatedAt: number;
+}
+
+export interface UploadResumeDraft {
+  /** `${file.name}_${file.size}_${fromPage}_${toPage}` */
+  key: string;
+  fileName: string;
+  fileSize: number;
+  title: string;
+  subject: Subject;
+  fromPage: number;
+  toPage: number;
+  batchSize: number;
+  answerKeyPaste: string;
+  completedPages: number[];
+  nextPage: number;
+  questions: QuizQuestion[];
+  renderedPages: Record<number, string>;
+  updatedAt: number;
+}
+
+export interface TopicHeatmapItem {
+  topic: string;
+  subject: Subject;
+  attempted: number;
+  correct: number;
+  wrong: number;
+  total: number;
+  accuracy: number;
+}
+
+export interface MockDeckQuestion extends QuizQuestion {
+  sourceQuizId: string;
+  sourceQuestionId: string;
+  sourceSubject: Subject;
+}
+
+export interface MockDeckPayload {
+  id: string;
+  title: string;
+  durationMinutes: number;
+  examMode: boolean;
+  questions: MockDeckQuestion[];
+  createdAt: number;
+  /** Optional custom mode origin */
+  kind?: 'mock' | 'mistakes' | 'topic';
 }

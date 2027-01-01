@@ -19,11 +19,16 @@ import {
   writeBatch,
   query,
   orderBy,
+  Timestamp,
+  increment,
   type Firestore,
 } from 'firebase/firestore';
 import { getActiveFirebaseConfig } from '@/lib/settings';
 import type {
+  DailyLogRecord,
   FullQuizBundle,
+  MistakeRecord,
+  MockAttemptRecord,
   QuizMeta,
   QuizProgress,
   QuizQuestion,
@@ -229,3 +234,162 @@ export async function fbDeleteQuiz(uid: string, quizId: string): Promise<void> {
   await deleteDoc(progressDoc(instance.db, uid, quizId));
   await deleteDoc(doc(instance.db, 'users', uid, 'quizzes', quizId));
 }
+
+// ============================================================
+// v2.0 Firestore Collections (already covered by users/{userId}/{document=**})
+// ============================================================
+
+function toMillis(val: unknown, fallback = Date.now()): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (val && typeof val === 'object' && 'toMillis' in val && typeof (val as { toMillis: () => number }).toMillis === 'function') {
+    return (val as { toMillis: () => number }).toMillis();
+  }
+  return fallback;
+}
+
+export async function fbUpdateQuestionPatch(
+  uid: string,
+  quizId: string,
+  qId: string,
+  patch: Partial<QuizQuestion>,
+): Promise<void> {
+  const instance = getFirebaseApp();
+  if (!instance) throw new Error('Firebase not configured');
+  const qRef = doc(instance.db, 'users', uid, 'quizzes', quizId, 'questions', qId);
+  const clean = JSON.parse(JSON.stringify(patch)) as Partial<QuizQuestion>;
+  await setDoc(qRef, clean, { merge: true });
+}
+
+export async function fbListMistakes(uid: string): Promise<MistakeRecord[]> {
+  const instance = getFirebaseApp();
+  if (!instance) throw new Error('Firebase not configured');
+  const snap = await getDocs(collection(instance.db, 'users', uid, 'mistakes'));
+  return snap.docs
+    .map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        quizId: data.quizId,
+        qId: data.qId,
+        subject: data.subject,
+        topic: data.topic || 'General',
+        year: data.year || undefined,
+        wrongCount: Number(data.wrongCount ?? 1),
+        consecutiveCorrect: Number(data.consecutiveCorrect ?? 0),
+        mistakeTag: data.mistakeTag ?? null,
+        nextReviewAt: toMillis(data.nextReviewAt),
+        mastered: Boolean(data.mastered),
+        updatedAt: toMillis(data.updatedAt),
+      } as MistakeRecord;
+    })
+    .sort((a, b) => a.nextReviewAt - b.nextReviewAt);
+}
+
+export async function fbGetMistake(uid: string, id: string): Promise<MistakeRecord | null> {
+  const instance = getFirebaseApp();
+  if (!instance) throw new Error('Firebase not configured');
+  const snap = await getDoc(doc(instance.db, 'users', uid, 'mistakes', id));
+  if (!snap.exists()) return null;
+  const data = snap.data();
+  return {
+    id: snap.id,
+    quizId: data.quizId,
+    qId: data.qId,
+    subject: data.subject,
+    topic: data.topic || 'General',
+    year: data.year || undefined,
+    wrongCount: Number(data.wrongCount ?? 1),
+    consecutiveCorrect: Number(data.consecutiveCorrect ?? 0),
+    mistakeTag: data.mistakeTag ?? null,
+    nextReviewAt: toMillis(data.nextReviewAt),
+    mastered: Boolean(data.mastered),
+    updatedAt: toMillis(data.updatedAt),
+  };
+}
+
+export async function fbPutMistake(uid: string, record: MistakeRecord): Promise<void> {
+  const instance = getFirebaseApp();
+  if (!instance) throw new Error('Firebase not configured');
+  const ref = doc(instance.db, 'users', uid, 'mistakes', record.id);
+  const payload: Record<string, unknown> = {
+    quizId: record.quizId,
+    qId: record.qId,
+    subject: record.subject,
+    topic: record.topic,
+    wrongCount: record.wrongCount,
+    consecutiveCorrect: record.consecutiveCorrect,
+    mistakeTag: record.mistakeTag,
+    nextReviewAt: Timestamp.fromMillis(record.nextReviewAt),
+    mastered: record.mastered,
+    updatedAt: Timestamp.fromMillis(record.updatedAt),
+  };
+  if (record.year) payload.year = record.year;
+  await setDoc(ref, payload, { merge: true });
+}
+
+export async function fbDeleteMistake(uid: string, id: string): Promise<void> {
+  const instance = getFirebaseApp();
+  if (!instance) throw new Error('Firebase not configured');
+  await deleteDoc(doc(instance.db, 'users', uid, 'mistakes', id));
+}
+
+export async function fbListMockAttempts(uid: string): Promise<MockAttemptRecord[]> {
+  const instance = getFirebaseApp();
+  if (!instance) throw new Error('Firebase not configured');
+  const q = query(collection(instance.db, 'users', uid, 'mockAttempts'), orderBy('createdAt', 'desc'));
+  const snap = await getDocs(q);
+  return snap.docs.map((d) => {
+    const data = d.data() as MockAttemptRecord;
+    return {
+      ...data,
+      id: d.id,
+      createdAt: toMillis(data.createdAt),
+    };
+  });
+}
+
+export async function fbSaveMockAttempt(uid: string, attempt: MockAttemptRecord): Promise<void> {
+  const instance = getFirebaseApp();
+  if (!instance) throw new Error('Firebase not configured');
+  const clean = JSON.parse(JSON.stringify(attempt)) as MockAttemptRecord;
+  await setDoc(doc(instance.db, 'users', uid, 'mockAttempts', attempt.id), clean);
+}
+
+export async function fbListDailyLogs(uid: string): Promise<DailyLogRecord[]> {
+  const instance = getFirebaseApp();
+  if (!instance) throw new Error('Firebase not configured');
+  const snap = await getDocs(collection(instance.db, 'users', uid, 'dailyLogs'));
+  return snap.docs
+    .map((d) => {
+      const data = d.data();
+      return {
+        dateKey: d.id,
+        solved: Number(data.solved ?? 0),
+        correct: Number(data.correct ?? 0),
+        wrong: Number(data.wrong ?? 0),
+        updatedAt: toMillis(data.updatedAt),
+      } as DailyLogRecord;
+    })
+    .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+}
+
+export async function fbIncrementDailyLog(
+  uid: string,
+  dateKey: string,
+  isCorrect: boolean,
+): Promise<void> {
+  const instance = getFirebaseApp();
+  if (!instance) throw new Error('Firebase not configured');
+  const ref = doc(instance.db, 'users', uid, 'dailyLogs', dateKey);
+  await setDoc(
+    ref,
+    {
+      solved: increment(1),
+      correct: increment(isCorrect ? 1 : 0),
+      wrong: increment(isCorrect ? 0 : 1),
+      updatedAt: Date.now(),
+    },
+    { merge: true },
+  );
+}
+

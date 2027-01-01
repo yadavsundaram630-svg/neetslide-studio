@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   BookOpenCheck,
   Upload,
@@ -18,18 +19,34 @@ import {
   Sparkles,
   Cloud,
   HardDrive,
+  Flame,
+  Target,
+  ClipboardList,
+  BookOpen,
 } from 'lucide-react';
 import { useApp } from '@/components/AppProvider';
 import { TopNav } from '@/components/TopNav';
 import { ConfirmModal } from '@/components/ConfirmModal';
 import {
+  computeDailyStreak,
   computeGlobalStats,
+  computeTopicHeatmap,
   deleteQuiz,
   getAllFullQuizzes,
+  listDailyLogs,
+  listMistakes,
+  saveMockDeck,
   saveQuiz,
 } from '@/lib/storage';
 import { createSampleBiologyDeck } from '@/lib/sample-deck';
-import type { FullQuizBundle, Subject } from '@/types/quiz';
+import type {
+  DailyLogRecord,
+  FullQuizBundle,
+  MistakeRecord,
+  MockDeckQuestion,
+  Subject,
+  TopicHeatmapItem,
+} from '@/types/quiz';
 
 const SUBJECT_BADGE: Record<Subject, string> = {
   Biology:
@@ -41,6 +58,7 @@ const SUBJECT_BADGE: Record<Subject, string> = {
 };
 
 export default function DashboardPage() {
+  const router = useRouter();
   const {
     user,
     authLoading,
@@ -48,21 +66,33 @@ export default function DashboardPage() {
     signInGoogle,
     enterLocalMode,
     setSettingsOpen,
+    settings,
+    updateSettings,
     toast,
   } = useApp();
 
   const [bundles, setBundles] = useState<FullQuizBundle[]>([]);
+  const [dailyLogs, setDailyLogs] = useState<DailyLogRecord[]>([]);
+  const [mistakes, setMistakes] = useState<MistakeRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [subjectFilter, setSubjectFilter] = useState<'All' | Subject>('All');
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const [loadingSample, setLoadingSample] = useState(false);
+  const [editingTarget, setEditingTarget] = useState(false);
+  const [targetInput, setTargetInput] = useState('100');
 
   const loadLibrary = useCallback(async () => {
     if (!user) return;
     setLoading(true);
     try {
-      const data = await getAllFullQuizzes(user);
+      const [data, logs, ms] = await Promise.all([
+        getAllFullQuizzes(user),
+        listDailyLogs(user).catch(() => []),
+        listMistakes(user).catch(() => []),
+      ]);
       setBundles(data);
+      setDailyLogs(logs);
+      setMistakes(ms);
     } catch (err) {
       console.error(err);
       toast('Could not load saved quizzes.', 'error');
@@ -76,15 +106,64 @@ export default function DashboardPage() {
       loadLibrary();
     } else {
       setBundles([]);
+      setDailyLogs([]);
+      setMistakes([]);
     }
   }, [user, loadLibrary]);
 
   const globalStats = useMemo(() => computeGlobalStats(bundles), [bundles]);
+  const dailyStats = useMemo(() => computeDailyStreak(dailyLogs), [dailyLogs]);
+  const topicHeatmap = useMemo(() => computeTopicHeatmap(bundles), [bundles]);
+  const dueMistakesCount = useMemo(() => {
+    const now = Date.now();
+    return mistakes.filter((m) => !m.mastered && m.nextReviewAt <= now).length;
+  }, [mistakes]);
+
+  const dailyTarget = settings.dailyTarget ?? 100;
 
   const filteredBundles = useMemo(() => {
     if (subjectFilter === 'All') return bundles;
     return bundles.filter((b) => b.meta.subject === subjectFilter);
   }, [bundles, subjectFilter]);
+
+  const handleSaveTarget = () => {
+    const parsed = Math.max(5, Math.min(1000, Number.parseInt(targetInput, 10) || 100));
+    updateSettings({ ...settings, dailyTarget: parsed });
+    setEditingTarget(false);
+    toast(`Daily target updated to ${parsed} Qs.`);
+  };
+
+  const handleLaunchTopicDrill = async (item: TopicHeatmapItem) => {
+    const matched: MockDeckQuestion[] = [];
+    for (const b of bundles) {
+      if (b.meta.subject !== item.subject) continue;
+      for (const q of b.questions) {
+        if ((q.topic || 'General').trim().toLowerCase() === item.topic.toLowerCase()) {
+          matched.push({
+            ...q,
+            id: `tp-${b.meta.id}-${q.id}`,
+            index: matched.length,
+            qNum: matched.length + 1,
+            sourceQuizId: b.meta.id,
+            sourceQuestionId: q.id,
+            sourceSubject: b.meta.subject,
+          });
+        }
+      }
+    }
+    if (matched.length === 0) return;
+    const deckId = `topic-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    await saveMockDeck({
+      id: deckId,
+      title: `${item.topic} — Focused Drill`,
+      durationMinutes: 0,
+      examMode: false,
+      questions: matched,
+      createdAt: Date.now(),
+      kind: 'topic',
+    });
+    router.push(`/quiz/?mockId=${encodeURIComponent(deckId)}`);
+  };
 
   const handleLoadSample = async () => {
     if (!user) return;
@@ -249,6 +328,105 @@ export default function DashboardPage() {
           </div>
         </div>
 
+        {/* v2 Today's Target & Streak + Quick Studio Actions */}
+        <section className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
+            <div className="flex items-center gap-2">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-pyq-border bg-pyq-bg text-pyq-text">
+                <Flame className="h-4 w-4" />
+              </span>
+              <div>
+                <p className="font-mono text-sm font-bold text-ink">
+                  {dailyStats.streakDays} day{dailyStats.streakDays === 1 ? '' : 's'}
+                </p>
+                <p className="text-[11px] text-ink-muted">Study Streak</p>
+              </div>
+            </div>
+
+            <div className="hidden h-8 w-px bg-line sm:block" />
+
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-medium text-ink">
+                  <Target className="h-3.5 w-3.5 text-accent" />
+                  Today:{' '}
+                  <span className="font-mono font-bold text-accent">
+                    {dailyStats.todaySolved}
+                  </span>{' '}
+                  / <span className="font-mono font-semibold">{dailyTarget} Qs</span>
+                </span>
+                {editingTarget ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleSaveTarget();
+                    }}
+                    className="inline-flex items-center gap-1"
+                  >
+                    <input
+                      type="number"
+                      min={5}
+                      max={1000}
+                      value={targetInput}
+                      onChange={(e) => setTargetInput(e.target.value)}
+                      className="w-16 rounded border border-line bg-canvas px-1.5 py-0.5 font-mono text-xs text-ink focus:border-accent focus:outline-none"
+                      aria-label="Daily target questions"
+                      autoFocus
+                    />
+                    <button
+                      type="submit"
+                      className="rounded bg-accent px-2 py-0.5 text-[11px] font-semibold text-white"
+                    >
+                      Save
+                    </button>
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTargetInput(String(dailyTarget));
+                      setEditingTarget(true);
+                    }}
+                    className="text-[11px] font-medium text-ink-muted hover:text-accent hover:underline"
+                  >
+                    Edit target
+                  </button>
+                )}
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
+                <div
+                  className="h-full rounded-full bg-accent transition-all duration-300"
+                  style={{
+                    width: `${Math.min(100, Math.round((dailyStats.todaySolved / Math.max(1, dailyTarget)) * 100))}%`,
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Link
+              href="/mistakes/"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-subtle"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-wrong-text" />
+              Mistakes
+              {dueMistakesCount > 0 ? (
+                <span className="rounded bg-wrong-bg px-1.5 py-0.5 font-mono text-[10px] font-bold text-wrong-text">
+                  {dueMistakesCount} due
+                </span>
+              ) : null}
+            </Link>
+            <Link
+              href="/mock-builder/"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-accent/35 bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent transition hover:opacity-90"
+            >
+              <ClipboardList className="h-3.5 w-3.5" />
+              Build Mock Test
+            </Link>
+          </div>
+        </section>
+
         {/* Compact 4-KPI strip (strictly computed from real data) */}
         <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <div className="rounded-xl border border-line bg-surface p-4">
@@ -312,8 +490,8 @@ export default function DashboardPage() {
                 Upload New Coaching PDF / DPP / PYQ Sheet
               </h2>
               <p className="mt-0.5 text-xs text-ink-secondary sm:text-sm">
-                Smart Gemini 3.5 Flash Lite extraction with NCERT explanations, or Image/OMR mode for
-                scanned & diagram-heavy Physics/Chemistry sheets.
+                Smart Gemini 3.5 Flash Lite extraction with NCERT explanations, KaTeX formulas, or
+                Image/OMR mode for scanned Physics/Chemistry sheets.
               </p>
             </div>
           </div>
@@ -338,6 +516,55 @@ export default function DashboardPage() {
             </Link>
           </div>
         </section>
+
+        {/* v2 Weak Topics Radar Heatmap */}
+        {topicHeatmap.length > 0 ? (
+          <section className="space-y-3 rounded-xl border border-line bg-surface p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display text-sm font-semibold text-ink">
+                  Weak Topics Radar
+                </h2>
+                <p className="text-xs text-ink-secondary">
+                  Tap any chapter/topic to launch a focused practice session.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 text-[10px] font-medium text-ink-muted">
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2 w-2 rounded-full bg-rose-500" /> &lt;60%
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2 w-2 rounded-full bg-amber-500" /> 60–80%
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2 w-2 rounded-full bg-emerald-500" /> &gt;80%
+                </span>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {topicHeatmap.slice(0, 18).map((item) => {
+                const badgeCls =
+                  item.accuracy < 60
+                    ? 'border-wrong-border bg-wrong-bg text-wrong-text'
+                    : item.accuracy <= 80
+                      ? 'border-pyq-border bg-pyq-bg text-pyq-text'
+                      : 'border-correct-border bg-correct-bg text-correct-text';
+                return (
+                  <button
+                    key={`${item.subject}-${item.topic}`}
+                    type="button"
+                    onClick={() => handleLaunchTopicDrill(item)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-85 ${badgeCls}`}
+                    title={`${item.subject} · ${item.correct}/${item.attempted} right`}
+                  >
+                    <span>{item.topic}</span>
+                    <span className="font-mono text-[11px] font-bold">{item.accuracy}%</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        ) : null}
 
         {/* Quiz Library Grid */}
         <section className="space-y-3">

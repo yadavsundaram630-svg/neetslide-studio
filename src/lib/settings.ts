@@ -12,6 +12,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   soundEnabled: true,
   confettiEnabled: true,
   defaultTimerMode: 'practice',
+  dailyTarget: 100,
+  highlightTraps: true,
 };
 
 export function loadSettings(): AppSettings {

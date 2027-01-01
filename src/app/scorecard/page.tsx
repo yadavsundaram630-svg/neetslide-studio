@@ -22,11 +22,12 @@ import {
   CheckCircle2,
   XCircle,
   MinusCircle,
+  Tag,
 } from 'lucide-react';
 import { TopNav } from '@/components/TopNav';
 import { useApp } from '@/components/AppProvider';
-import { computeQuizStats, getFullQuiz } from '@/lib/storage';
-import type { FullQuizBundle } from '@/types/quiz';
+import { computeQuizStats, getFullQuiz, listMistakes, mistakeDocId } from '@/lib/storage';
+import { MISTAKE_TAGS, type FullQuizBundle, type MistakeRecord } from '@/types/quiz';
 
 function ScorecardInner() {
   const searchParams = useSearchParams();
@@ -34,6 +35,7 @@ function ScorecardInner() {
   const { user, authLoading, theme } = useApp();
 
   const [bundle, setBundle] = useState<FullQuizBundle | null>(null);
+  const [mistakes, setMistakes] = useState<MistakeRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -45,8 +47,12 @@ function ScorecardInner() {
 
     (async () => {
       try {
-        const res = await getFullQuiz(user, quizId);
+        const [res, ms] = await Promise.all([
+          getFullQuiz(user, quizId),
+          listMistakes(user).catch(() => []),
+        ]);
         setBundle(res);
+        setMistakes(ms);
       } finally {
         setLoading(false);
       }
@@ -322,6 +328,79 @@ function ScorecardInner() {
             </div>
           )}
         </section>
+
+        {/* v2 Mistake Reason Breakdown */}
+        {stats.wrong > 0 ? (
+          <section className="rounded-2xl border border-line bg-surface p-5 sm:p-7">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="flex items-center gap-2 font-display text-lg font-semibold text-ink">
+                  <Tag className="h-4 w-4 text-wrong-text" /> Mistake Reason Breakdown
+                </h2>
+                <p className="text-xs text-ink-secondary">
+                  Where your <span className="font-mono font-semibold text-wrong-text">-{stats.wrong}</span>{' '}
+                  negative marks came from across tagged questions.
+                </p>
+              </div>
+              <Link
+                href="/mistakes/"
+                className="text-xs font-medium text-accent hover:underline"
+              >
+                Open Mistake Notebook →
+              </Link>
+            </div>
+
+            {(() => {
+              const byId = new Map(mistakes.map((m) => [m.id, m]));
+              const counts: Record<string, number> = {
+                'Silly Mistake': 0,
+                'Forgot NCERT Line': 0,
+                'Calculation Error': 0,
+                'Concept Weak': 0,
+                Untagged: 0,
+              };
+              for (const q of bundle.questions) {
+                const picked = bundle.progress.answers[q.id];
+                if (!picked || picked === q.answer) continue;
+                const rec = byId.get(mistakeDocId(bundle.meta.id, q.id));
+                const key = rec?.mistakeTag ?? 'Untagged';
+                counts[key] = (counts[key] ?? 0) + 1;
+              }
+              const labels = [...MISTAKE_TAGS, 'Untagged'] as const;
+              const barColors: Record<string, string> = {
+                'Silly Mistake': 'bg-amber-500',
+                'Forgot NCERT Line': 'bg-sky-500',
+                'Calculation Error': 'bg-orange-500',
+                'Concept Weak': 'bg-rose-600',
+                Untagged: 'bg-slate-400',
+              };
+              return (
+                <div className="space-y-3">
+                  {labels.map((label) => {
+                    const count = counts[label] ?? 0;
+                    const pct = stats.wrong > 0 ? Math.round((count / stats.wrong) * 100) : 0;
+                    return (
+                      <div key={label} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-ink">{label}</span>
+                          <span className="font-mono text-ink-secondary">
+                            {count} Q{count === 1 ? '' : 's'} ({pct}%) · -{count} mark{count === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-subtle">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${barColors[label]}`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </section>
+        ) : null}
       </main>
     </div>
   );

@@ -1,18 +1,29 @@
 import type {
+  DailyLogRecord,
   DraftQuizPayload,
   FullQuizBundle,
+  MistakeRecord,
+  MockAttemptRecord,
+  MockDeckPayload,
   QuizMeta,
   QuizProgress,
   QuizQuestion,
+  UploadResumeDraft,
 } from '@/types/quiz';
 
 const DB_NAME = 'neetslide_studio_db_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORE_QUIZZES = 'quizzes';
 const STORE_QUESTIONS = 'questions';
 const STORE_PROGRESS = 'progress';
 const STORE_DRAFT_PAGES = 'draft_pages';
+// v2 stores (added non-destructively in DB_VERSION 2)
+const STORE_MISTAKES = 'mistakes';
+const STORE_MOCK_ATTEMPTS = 'mock_attempts';
+const STORE_DAILY_LOGS = 'daily_logs';
+const STORE_UPLOAD_RESUMES = 'upload_resumes';
+const STORE_MOCK_DECKS = 'mock_decks';
 
 function openDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -35,6 +46,21 @@ function openDB(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_DRAFT_PAGES)) {
         db.createObjectStore(STORE_DRAFT_PAGES, { keyPath: 'quizId' });
+      }
+      if (!db.objectStoreNames.contains(STORE_MISTAKES)) {
+        db.createObjectStore(STORE_MISTAKES, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_MOCK_ATTEMPTS)) {
+        db.createObjectStore(STORE_MOCK_ATTEMPTS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_DAILY_LOGS)) {
+        db.createObjectStore(STORE_DAILY_LOGS, { keyPath: 'dateKey' });
+      }
+      if (!db.objectStoreNames.contains(STORE_UPLOAD_RESUMES)) {
+        db.createObjectStore(STORE_UPLOAD_RESUMES, { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains(STORE_MOCK_DECKS)) {
+        db.createObjectStore(STORE_MOCK_DECKS, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -83,6 +109,24 @@ export async function idbGetQuestions(quizId: string): Promise<QuizQuestion[]> {
   return rows.map((r) => r.data).sort((a, b) => a.index - b.index);
 }
 
+export async function idbUpdateQuestionPatch(
+  quizId: string,
+  qId: string,
+  patch: Partial<QuizQuestion>,
+): Promise<void> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_QUESTIONS, 'readwrite');
+  const store = tx.objectStore(STORE_QUESTIONS);
+  const key = `${quizId}::${qId}`;
+  const row = (await reqPromise(store.get(key))) as
+    | { key: string; quizId: string; data: QuizQuestion }
+    | undefined;
+  if (row) {
+    store.put({ ...row, data: { ...row.data, ...patch } });
+  }
+  await txDone(tx);
+}
+
 export async function idbGetProgress(quizId: string): Promise<QuizProgress> {
   const db = await openDB();
   const tx = db.transaction(STORE_PROGRESS, 'readonly');
@@ -111,7 +155,6 @@ export async function idbSaveQuiz(
 
   quizStore.put(meta);
 
-  // Remove old questions for this quiz first so edits/deletions stay clean
   const idx = qStore.index('by_quiz');
   const existingKeys = (await reqPromise(idx.getAllKeys(meta.id))) as IDBValidKey[];
   for (const key of existingKeys) {
@@ -145,7 +188,10 @@ export async function idbSaveQuiz(
   await txDone(tx);
 }
 
-export async function idbSaveProgress(progress: QuizProgress, metaStats?: QuizMeta['stats']): Promise<void> {
+export async function idbSaveProgress(
+  progress: QuizProgress,
+  metaStats?: QuizMeta['stats'],
+): Promise<void> {
   const db = await openDB();
   const tx = db.transaction([STORE_PROGRESS, STORE_QUIZZES], 'readwrite');
   tx.objectStore(STORE_PROGRESS).put(progress);
@@ -218,5 +264,118 @@ export async function idbGetAllFullQuizzes(): Promise<FullQuizBundle[]> {
   return bundles.filter((b): b is FullQuizBundle => b !== null);
 }
 
-// Keep unused type export meaningful for callers
+// ============================================================
+// v2.0 IndexedDB Stores: Mistakes, Mock Attempts, Daily Logs, Resumes, Mock Decks
+// ============================================================
+
+export async function idbListMistakes(): Promise<MistakeRecord[]> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_MISTAKES, 'readonly');
+  const items = await reqPromise(tx.objectStore(STORE_MISTAKES).getAll());
+  return (items as MistakeRecord[]).sort((a, b) => a.nextReviewAt - b.nextReviewAt);
+}
+
+export async function idbGetMistake(id: string): Promise<MistakeRecord | null> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_MISTAKES, 'readonly');
+  const item = await reqPromise(tx.objectStore(STORE_MISTAKES).get(id));
+  return (item as MistakeRecord) ?? null;
+}
+
+export async function idbPutMistake(record: MistakeRecord): Promise<void> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_MISTAKES, 'readwrite');
+  tx.objectStore(STORE_MISTAKES).put(record);
+  await txDone(tx);
+}
+
+export async function idbDeleteMistake(id: string): Promise<void> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_MISTAKES, 'readwrite');
+  tx.objectStore(STORE_MISTAKES).delete(id);
+  await txDone(tx);
+}
+
+export async function idbListMockAttempts(): Promise<MockAttemptRecord[]> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_MOCK_ATTEMPTS, 'readonly');
+  const items = await reqPromise(tx.objectStore(STORE_MOCK_ATTEMPTS).getAll());
+  return (items as MockAttemptRecord[]).sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export async function idbSaveMockAttempt(attempt: MockAttemptRecord): Promise<void> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_MOCK_ATTEMPTS, 'readwrite');
+  tx.objectStore(STORE_MOCK_ATTEMPTS).put(attempt);
+  await txDone(tx);
+}
+
+export async function idbListDailyLogs(): Promise<DailyLogRecord[]> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_DAILY_LOGS, 'readonly');
+  const items = await reqPromise(tx.objectStore(STORE_DAILY_LOGS).getAll());
+  return (items as DailyLogRecord[]).sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+}
+
+export async function idbIncrementDailyLog(dateKey: string, isCorrect: boolean): Promise<DailyLogRecord> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_DAILY_LOGS, 'readwrite');
+  const store = tx.objectStore(STORE_DAILY_LOGS);
+  const existing = (await reqPromise(store.get(dateKey))) as DailyLogRecord | undefined;
+  const next: DailyLogRecord = {
+    dateKey,
+    solved: (existing?.solved ?? 0) + 1,
+    correct: (existing?.correct ?? 0) + (isCorrect ? 1 : 0),
+    wrong: (existing?.wrong ?? 0) + (isCorrect ? 0 : 1),
+    updatedAt: Date.now(),
+  };
+  store.put(next);
+  await txDone(tx);
+  return next;
+}
+
+export async function idbSaveUploadResume(draft: UploadResumeDraft): Promise<void> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_UPLOAD_RESUMES, 'readwrite');
+  tx.objectStore(STORE_UPLOAD_RESUMES).put(draft);
+  await txDone(tx);
+}
+
+export async function idbGetLatestUploadResume(): Promise<UploadResumeDraft | null> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_UPLOAD_RESUMES, 'readonly');
+  const items = (await reqPromise(tx.objectStore(STORE_UPLOAD_RESUMES).getAll())) as UploadResumeDraft[];
+  if (!items.length) return null;
+  items.sort((a, b) => b.updatedAt - a.updatedAt);
+  return items[0];
+}
+
+export async function idbGetUploadResume(key: string): Promise<UploadResumeDraft | null> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_UPLOAD_RESUMES, 'readonly');
+  const item = await reqPromise(tx.objectStore(STORE_UPLOAD_RESUMES).get(key));
+  return (item as UploadResumeDraft) ?? null;
+}
+
+export async function idbDeleteUploadResume(key: string): Promise<void> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_UPLOAD_RESUMES, 'readwrite');
+  tx.objectStore(STORE_UPLOAD_RESUMES).delete(key);
+  await txDone(tx);
+}
+
+export async function idbSaveMockDeck(deck: MockDeckPayload): Promise<void> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_MOCK_DECKS, 'readwrite');
+  tx.objectStore(STORE_MOCK_DECKS).put(deck);
+  await txDone(tx);
+}
+
+export async function idbGetMockDeck(id: string): Promise<MockDeckPayload | null> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_MOCK_DECKS, 'readonly');
+  const item = await reqPromise(tx.objectStore(STORE_MOCK_DECKS).get(id));
+  return (item as MockDeckPayload) ?? null;
+}
+
 export type { DraftQuizPayload };

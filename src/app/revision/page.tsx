@@ -8,9 +8,11 @@ import {
   Lightbulb,
   ExternalLink,
   CheckCircle2,
+  BookOpen,
 } from 'lucide-react';
 import { TopNav } from '@/components/TopNav';
 import { FormattedQuestion } from '@/components/FormattedQuestion';
+import { FormattedStem } from '@/components/FormattedStem';
 import { useApp } from '@/components/AppProvider';
 import { getAllFullQuizzes } from '@/lib/storage';
 import type { FullQuizBundle, OptionNumber, QuizQuestion, Subject } from '@/types/quiz';
@@ -97,14 +99,22 @@ export default function RevisionBankPage() {
       <TopNav backHref="/" backLabel="Library" />
 
       <main className="mx-auto max-w-4xl space-y-6 px-3 py-6 sm:px-5 sm:py-8">
-        <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
-            Wrong Bank & Bookmarked Doubts
-          </h1>
-          <p className="mt-1 text-sm text-ink-secondary">
-            Instant cross-quiz revision across every saved deck. Reveal official answer keys and
-            unique NCERT explanations side by side.
-          </p>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
+              Wrong Bank & Bookmarked Doubts
+            </h1>
+            <p className="mt-1 text-sm text-ink-secondary">
+              Instant cross-quiz revision across every saved deck. Reveal official answer keys and
+              unique NCERT explanations side by side.
+            </p>
+          </div>
+          <Link
+            href="/mistakes/"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-accent/30 bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent hover:opacity-90"
+          >
+            <BookOpen className="h-3.5 w-3.5" /> Spaced-Repetition Notebook
+          </Link>
         </div>
 
         {/* Filters */}
@@ -222,7 +232,11 @@ export default function RevisionBankPage() {
                     </Link>
                   </div>
 
-                  <FormattedQuestion text={item.question.question} className="text-[15px]" />
+                  <FormattedQuestion
+                    text={item.question.question}
+                    highlightTraps
+                    className="text-[15px]"
+                  />
 
                   {item.question.imageDataUri ? (
                     <div className="mt-3 flex justify-center rounded-lg border border-line bg-white p-2">
@@ -251,7 +265,9 @@ export default function RevisionBankPage() {
                           }`}
                         >
                           <span className="font-mono font-bold">({num})</span>
-                          <span>{opt}</span>
+                          <span>
+                            <FormattedStem text={opt} />
+                          </span>
                         </div>
                       );
                     })}
@@ -268,11 +284,18 @@ export default function RevisionBankPage() {
                     </button>
 
                     {revealed ? (
-                      <div className="mt-2.5 rounded-lg border border-accent/25 bg-accent-soft/40 p-3.5 text-sm leading-relaxed text-ink">
-                        <span className="mr-2 rounded bg-accent px-1.5 py-0.5 font-mono text-[11px] font-bold text-white">
-                          Option ({item.question.answer})
-                        </span>
-                        {item.question.explanation}
+                      <div className="mt-2.5 space-y-2 rounded-lg border border-accent/25 bg-accent-soft/40 p-3.5 text-sm leading-relaxed text-ink">
+                        <div>
+                          <span className="mr-2 rounded bg-accent px-1.5 py-0.5 font-mono text-[11px] font-bold text-white">
+                            Option ({item.question.answer})
+                          </span>
+                          <FormattedStem text={item.question.explanation} />
+                        </div>
+                        {item.question.memoryTrick ? (
+                          <div className="rounded border border-pyq-border bg-pyq-bg px-2.5 py-1.5 text-xs text-pyq-text">
+                            <strong>Trick:</strong> <FormattedStem text={item.question.memoryTrick} />
+                          </div>
+                        ) : null}
                       </div>
                     ) : null}
                   </div>
