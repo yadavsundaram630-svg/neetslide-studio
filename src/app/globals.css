@@ -1,0 +1,99 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-canvas: #F8FAFC;
+  --bg-surface: #FFFFFF;
+  --bg-elevated: #FFFFFF;
+  --bg-subtle: #F1F5F9;
+  --border-subtle: #E2E8F0;
+  --border-strong: #CBD5E1;
+
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --text-muted: #64748B;
+
+  --accent: #059669;
+  --accent-hover: #047857;
+  --accent-soft: #ECFDF5;
+
+  --correct-bg: #ECFDF5;
+  --correct-border: #059669;
+  --correct-text: #065F46;
+
+  --wrong-bg: #FFF1F2;
+  --wrong-border: #E11D48;
+  --wrong-text: #9F1239;
+
+  --pyq-bg: #FFFBEB;
+  --pyq-text: #B45309;
+  --pyq-border: #FDE68A;
+}
+
+.dark {
+  --bg-canvas: #0B0F17;
+  --bg-surface: #111827;
+  --bg-elevated: #172033;
+  --bg-subtle: #1A2333;
+  --border-subtle: #1F2937;
+  --border-strong: #334155;
+
+  --text-primary: #F8FAFC;
+  --text-secondary: #94A3B8;
+  --text-muted: #64748B;
+
+  --accent: #10B981;
+  --accent-hover: #34D399;
+  --accent-soft: rgba(16, 185, 129, 0.14);
+
+  --correct-bg: #064E3B;
+  --correct-border: #34D399;
+  --correct-text: #A7F3D0;
+
+  --wrong-bg: #4C0519;
+  --wrong-border: #FB7185;
+  --wrong-text: #FECDD3;
+
+  --pyq-bg: #451A03;
+  --pyq-text: #FBBF24;
+  --pyq-border: #78350F;
+}
+
+html,
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* Crisp custom scrollbars for CBT palette and verification studio */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Clean focus ring */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

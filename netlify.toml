@@ -1,0 +1,12 @@
+[build]
+  command = "npm run build:static"
+  publish = "out"
+
+[build.environment]
+  NODE_VERSION = "22"
+  NEXT_PUBLIC_BASE_PATH = ""
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 404

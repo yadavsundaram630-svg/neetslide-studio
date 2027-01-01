@@ -1,0 +1,212 @@
+'use client';
+
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import {
+  firebaseSignInWithGoogle,
+  firebaseSignOut,
+  isFirebaseConfigured,
+  subscribeFirebaseAuth,
+} from '@/lib/firebase';
+import {
+  DEFAULT_SETTINGS,
+  hasLocalSession,
+  loadSettings,
+  loadTheme,
+  saveSettings,
+  saveTheme,
+  setLocalSession,
+} from '@/lib/settings';
+import type { AppSettings, AuthUser } from '@/types/quiz';
+
+interface ToastItem {
+  id: string;
+  message: string;
+  kind: 'info' | 'success' | 'error';
+}
+
+interface AppContextValue {
+  user: AuthUser | null;
+  authLoading: boolean;
+  firebaseReady: boolean;
+  theme: 'light' | 'dark';
+  toggleTheme: () => void;
+  settings: AppSettings;
+  updateSettings: (next: AppSettings) => void;
+  settingsOpen: boolean;
+  setSettingsOpen: (open: boolean) => void;
+  signInGoogle: () => Promise<void>;
+  enterLocalMode: () => void;
+  signOut: () => Promise<void>;
+  toast: (message: string, kind?: ToastItem['kind']) => void;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+const LOCAL_USER: AuthUser = {
+  uid: 'local-student',
+  displayName: 'Personal Workspace',
+  email: 'Stored locally in this browser (IndexedDB)',
+  photoURL: null,
+  mode: 'local',
+};
+
+export function AppProvider({ children }: { children: React.ReactNode }) {
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [firebaseReady, setFirebaseReady] = useState(false);
+  const [theme, setTheme] = useState<'light' | 'dark'>('light');
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const toast = useCallback((message: string, kind: ToastItem['kind'] = 'info') => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev.slice(-2), { id, message, kind }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3400);
+  }, []);
+
+  // Initialize theme and settings on client mount
+  useEffect(() => {
+    const initialTheme = loadTheme();
+    setTheme(initialTheme);
+    document.documentElement.classList.toggle('dark', initialTheme === 'dark');
+    setSettings(loadSettings());
+    setFirebaseReady(isFirebaseConfigured());
+  }, []);
+
+  // Subscribe to Firebase auth or restore Local Studio session
+  useEffect(() => {
+    const ready = isFirebaseConfigured();
+    setFirebaseReady(ready);
+
+    if (!ready) {
+      if (hasLocalSession()) {
+        setUser(LOCAL_USER);
+      } else {
+        setUser(null);
+      }
+      setAuthLoading(false);
+      return;
+    }
+
+    const unsub = subscribeFirebaseAuth((fbUser) => {
+      if (fbUser) {
+        setLocalSession(false);
+        setUser({
+          uid: fbUser.uid,
+          displayName: fbUser.displayName,
+          email: fbUser.email,
+          photoURL: fbUser.photoURL,
+          mode: 'firebase',
+        });
+      } else if (hasLocalSession()) {
+        setUser(LOCAL_USER);
+      } else {
+        setUser(null);
+      }
+      setAuthLoading(false);
+    });
+
+    return () => unsub();
+  }, [settings.firebaseConfig]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next = prev === 'light' ? 'dark' : 'light';
+      saveTheme(next);
+      document.documentElement.classList.toggle('dark', next === 'dark');
+      return next;
+    });
+  }, []);
+
+  const updateSettings = useCallback((next: AppSettings) => {
+    setSettings(next);
+    saveSettings(next);
+    setFirebaseReady(isFirebaseConfigured());
+  }, []);
+
+  const signInGoogle = useCallback(async () => {
+    try {
+      const fbUser = await firebaseSignInWithGoogle();
+      setLocalSession(false);
+      setUser({
+        uid: fbUser.uid,
+        displayName: fbUser.displayName,
+        email: fbUser.email,
+        photoURL: fbUser.photoURL,
+        mode: 'firebase',
+      });
+      toast('Signed in with Google — Firestore sync active.', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
+      toast(msg, 'error');
+      throw err;
+    }
+  }, [toast]);
+
+  const enterLocalMode = useCallback(() => {
+    setLocalSession(true);
+    setUser(LOCAL_USER);
+    toast('Opened Personal Local Workspace (IndexedDB).', 'success');
+  }, [toast]);
+
+  const signOut = useCallback(async () => {
+    setLocalSession(false);
+    if (user?.mode === 'firebase') {
+      await firebaseSignOut();
+    }
+    setUser(null);
+    toast('Signed out.');
+  }, [user, toast]);
+
+  return (
+    <AppContext.Provider
+      value={{
+        user,
+        authLoading,
+        firebaseReady,
+        theme,
+        toggleTheme,
+        settings,
+        updateSettings,
+        settingsOpen,
+        setSettingsOpen,
+        signInGoogle,
+        enterLocalMode,
+        signOut,
+        toast,
+      }}
+    >
+      {children}
+
+      {/* Minimal Toast Stack */}
+      <div
+        className="pointer-events-none fixed bottom-4 right-4 z-[80] flex max-w-sm flex-col gap-2"
+        aria-live="polite"
+      >
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`pointer-events-auto rounded-lg border px-3.5 py-2.5 text-sm font-medium transition-all ${
+              t.kind === 'success'
+                ? 'border-correct-border bg-correct-bg text-correct-text'
+                : t.kind === 'error'
+                  ? 'border-wrong-border bg-wrong-bg text-wrong-text'
+                  : 'border-line bg-surface text-ink'
+            }`}
+          >
+            {t.message}
+          </div>
+        ))}
+      </div>
+    </AppContext.Provider>
+  );
+}
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp must be used inside AppProvider');
+  return ctx;
+}

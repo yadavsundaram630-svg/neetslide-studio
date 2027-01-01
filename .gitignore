@@ -1,0 +1,12 @@
+node_modules/
+.next/
+out/
+.api-backup/
+.env
+.env.local
+.env*.local
+.DS_Store
+*.log
+*.tsbuildinfo
+next-env.d.ts
+public/pdf.worker.min.mjs
