@@ -38,15 +38,13 @@ export function TopNav({ backHref, backLabel, rightSlot }: TopNavProps) {
             </Link>
           ) : null}
 
-          <Link href="/" className="flex min-w-0 items-center gap-2">
+          <Link href="/" className="flex shrink-0 items-center gap-2">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent text-white">
               <BookOpenCheck className="h-4 w-4" />
             </span>
-            <div className="min-w-0 truncate">
-              <span className="font-display text-sm font-semibold tracking-tight text-ink sm:text-[15px]">
-                NEETSlide <span className="text-accent">Studio</span>
-              </span>
-            </div>
+            <span className="whitespace-nowrap font-display text-sm font-semibold tracking-tight text-ink sm:text-[15px]">
+              NEETSlide<span className="hidden text-accent sm:inline"> Studio</span>
+            </span>
           </Link>
 
           {user && !backHref ? (

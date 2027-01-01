@@ -213,7 +213,7 @@ export default function RevisionBankPage() {
                     </div>
 
                     <Link
-                      href={`/quiz?id=${encodeURIComponent(item.quizId)}&filter=${
+                      href={`/quiz/?id=${encodeURIComponent(item.quizId)}&filter=${
                         item.isWrong ? 'wrong' : 'bookmarked'
                       }`}
                       className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"

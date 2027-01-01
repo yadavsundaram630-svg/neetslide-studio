@@ -412,7 +412,7 @@ function QuizPlayerInner() {
             </button>
 
             <Link
-              href={`/scorecard?id=${encodeURIComponent(meta.id)}`}
+              href={`/scorecard/?id=${encodeURIComponent(meta.id)}`}
               className="inline-flex h-8 items-center gap-1 rounded-lg bg-accent px-2.5 text-xs font-semibold text-white transition hover:bg-accent-hover"
             >
               <BarChart3 className="h-3.5 w-3.5" />
@@ -792,7 +792,7 @@ function QuizPlayerInner() {
                 </button>
               ) : (
                 <Link
-                  href={`/scorecard?id=${encodeURIComponent(meta.id)}`}
+                  href={`/scorecard/?id=${encodeURIComponent(meta.id)}`}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-accent-hover"
                 >
                   <BarChart3 className="h-4 w-4" />
@@ -872,10 +872,16 @@ function QuizPlayerInner() {
                       setPaletteOpen(false);
                     }}
                     className={`relative flex h-10 items-center justify-center rounded-lg border font-mono text-xs font-bold transition ${cellCls} ${
-                      bm ? 'ring-2 ring-amber-500 ring-offset-1 ring-offset-surface' : ''
-                    } ${isCurrent ? 'outline outline-2 outline-accent outline-offset-1' : ''}`}
+                      bm ? 'ring-2 ring-amber-500 ring-inset' : ''
+                    } ${isCurrent ? 'outline outline-2 outline-accent outline-offset-2' : ''}`}
                   >
                     {q.qNum}
+                    {bm ? (
+                      <span
+                        className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-amber-500 ring-2 ring-surface"
+                        aria-hidden="true"
+                      />
+                    ) : null}
                   </button>
                 );
               })}

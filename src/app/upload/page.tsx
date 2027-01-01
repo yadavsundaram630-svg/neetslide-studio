@@ -217,7 +217,7 @@ export default function UploadStudioPage() {
       await saveQuiz(activeUser, meta, questions);
       setProgressPct(100);
       toast(`Extracted ${questions.length} question${questions.length === 1 ? '' : 's'} — review before locking in.`, 'success');
-      router.push(`/verify?id=${encodeURIComponent(quizId)}`);
+      router.push(`/verify/?id=${encodeURIComponent(quizId)}`);
     } catch (err) {
       console.error(err);
       const message = err instanceof Error ? err.message : 'PDF ingestion failed.';

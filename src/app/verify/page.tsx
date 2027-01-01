@@ -189,7 +189,7 @@ function VerifyStudioInner() {
         'success',
       );
       if (launchQuiz) {
-        router.push(`/quiz?id=${encodeURIComponent(updatedMeta.id)}`);
+        router.push(`/quiz/?id=${encodeURIComponent(updatedMeta.id)}`);
       }
     } catch (err) {
       console.error(err);

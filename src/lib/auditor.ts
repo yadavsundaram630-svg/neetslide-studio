@@ -1,14 +1,15 @@
 import type { AuditedQuestion, QuestionIssue, QuizQuestion } from '@/types/quiz';
 
 const DIAGRAM_REGEX =
-  /\b(fig(?:ure)?\.?|diagram|graph|given\s+below|shown\s+below|adjacent\s+fig|circuit\s+shown|in\s+the\s+figure|following\s+structure|structure\s+below|pedigree|labeled\s+as|labelled\s+as)\b/i;
+  /\b(fig(?:ure)?\.?|diagram|graph|adjacent\s+fig|circuit\s+shown|in\s+the\s+figure|following\s+structure|structure\s+below|pedigree|labeled\s+as|labelled\s+as|shown\s+in\s+the\s+(?:fig|diagram|graph|image|picture)|diagram\s+below|graph\s+below|figure\s+below)\b/i;
 
 function normalizeExplanation(text: string): string {
   return text.toLowerCase().replace(/\s+/g, ' ').replace(/[^a-z0-9 ]/g, '').trim();
 }
 
 export function detectDiagramMention(question: string): boolean {
-  return DIAGRAM_REGEX.test(question);
+  const withoutStatementIntro = question.replace(/given\s+below\s+are\s+(?:two|three|the\s+following)\s+statements?/gi, '');
+  return DIAGRAM_REGEX.test(withoutStatementIntro);
 }
 
 /**

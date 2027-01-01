@@ -135,7 +135,7 @@ function ScorecardInner() {
         backLabel="Library"
         rightSlot={
           <Link
-            href={`/quiz?id=${encodeURIComponent(meta.id)}`}
+            href={`/quiz/?id=${encodeURIComponent(meta.id)}`}
             className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-white transition hover:bg-accent-hover"
           >
             <Play className="h-3.5 w-3.5" />
@@ -222,7 +222,7 @@ function ScorecardInner() {
                 </span>
               </div>
               <Link
-                href={`/quiz?id=${encodeURIComponent(meta.id)}&filter=wrong`}
+                href={`/quiz/?id=${encodeURIComponent(meta.id)}&filter=wrong`}
                 className="shrink-0 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
               >
                 Revise Wrong ({stats.wrong})
@@ -233,19 +233,19 @@ function ScorecardInner() {
           {/* Quick Actions */}
           <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-line pt-4">
             <Link
-              href={`/quiz?id=${encodeURIComponent(meta.id)}&filter=wrong`}
+              href={`/quiz/?id=${encodeURIComponent(meta.id)}&filter=wrong`}
               className="inline-flex items-center gap-1.5 rounded-lg border border-wrong-border/60 bg-wrong-bg px-3.5 py-2 text-xs font-semibold text-wrong-text hover:opacity-90"
             >
               <RotateCcw className="h-3.5 w-3.5" /> Revise Wrong Questions ({stats.wrong})
             </Link>
             <Link
-              href={`/quiz?id=${encodeURIComponent(meta.id)}&filter=bookmarked`}
+              href={`/quiz/?id=${encodeURIComponent(meta.id)}&filter=bookmarked`}
               className="inline-flex items-center gap-1.5 rounded-lg border border-pyq-border bg-pyq-bg px-3.5 py-2 text-xs font-semibold text-pyq-text hover:opacity-90"
             >
               <Bookmark className="h-3.5 w-3.5" /> Review Bookmarked Doubts ({bookmarkCount})
             </Link>
             <Link
-              href={`/verify?id=${encodeURIComponent(meta.id)}`}
+              href={`/verify/?id=${encodeURIComponent(meta.id)}`}
               className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-3.5 py-2 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink"
             >
               <Pencil className="h-3.5 w-3.5" /> Verify / Edit Deck
