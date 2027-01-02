@@ -183,7 +183,7 @@ export function MockResultReview({
   const minutes = Math.max(1, Math.round(attempt.timeSpentSec / 60));
 
   return (
-    <div className="mx-auto w-full max-w-4xl space-y-6 px-3 py-5 sm:px-5 sm:py-8">
+    <div className="mx-auto w-full max-w-4xl space-y-6 px-3 pt-5 pb-28 sm:px-5 sm:pt-8">
       {/* Dedicated Result Scorecard View */}
       <section className="rounded-2xl border border-line bg-surface p-5 sm:p-8">
         <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
@@ -278,7 +278,7 @@ export function MockResultReview({
         ) : null}
 
         {/* Clear Primary Actions */}
-        <div className="mt-6 flex flex-wrap items-center gap-2.5 border-t border-line pt-5">
+        <div className="mt-6 flex flex-col gap-2.5 border-t border-line pt-5 sm:flex-row sm:items-center">
           <button
             type="button"
             onClick={() => {
@@ -289,7 +289,7 @@ export function MockResultReview({
                   ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
               }, 80);
             }}
-            className="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-accent-hover"
+            className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-5 py-3 text-sm font-semibold text-white transition hover:bg-accent-hover sm:w-auto sm:py-2.5"
           >
             <BookOpen className="h-4 w-4" />
             {reviewOpen ? 'Viewing Solutions Below' : 'Review Solutions'}
@@ -297,7 +297,7 @@ export function MockResultReview({
 
           <Link
             href="/tests/"
-            className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-canvas px-4 py-2.5 text-sm font-medium text-ink transition hover:bg-subtle"
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-line bg-canvas px-4 py-3 text-sm font-medium text-ink transition hover:bg-subtle sm:w-auto sm:py-2.5"
           >
             <ArrowLeft className="h-4 w-4" />
             Back to Test Section

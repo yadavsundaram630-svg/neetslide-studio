@@ -201,7 +201,7 @@ function MockBuilderInner() {
     <div className="min-h-screen bg-canvas">
       <TopNav backHref="/tests/" backLabel="Tests" />
 
-      <main className="mx-auto max-w-5xl space-y-6 px-3 py-6 sm:px-5 sm:py-8">
+      <main className="mx-auto max-w-5xl space-y-6 px-3 pt-6 pb-28 sm:px-5 sm:pt-8">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
             {prefilterSubject
@@ -494,7 +494,7 @@ function MockBuilderInner() {
                       </p>
                     </div>
                   </div>
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5 text-[11px]">
+                  <div className="mt-3 flex flex-col gap-2.5 border-t border-line pt-3 text-[11px] sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex flex-wrap gap-1.5">
                       {att.subjectBreakdown.map((sb) => (
                         <span
@@ -508,10 +508,10 @@ function MockBuilderInner() {
                     {att.deckId ? (
                       <Link
                         href={`/quiz/?mockId=${encodeURIComponent(att.deckId)}&review=${encodeURIComponent(att.id)}`}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-accent/35 bg-accent-soft px-2.5 py-1 text-xs font-semibold text-accent hover:opacity-90"
+                        className="inline-flex w-full shrink-0 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-white transition hover:bg-accent-hover sm:w-auto sm:py-1.5"
                       >
                         <Eye className="h-3.5 w-3.5" />
-                        Review
+                        Review Solutions
                       </Link>
                     ) : null}
                   </div>

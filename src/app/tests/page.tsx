@@ -229,7 +229,7 @@ export default function TestSectionPage() {
         }
       />
 
-      <main className="mx-auto max-w-5xl space-y-6 px-3 py-6 sm:px-5 sm:py-8">
+      <main className="mx-auto max-w-5xl space-y-6 px-3 pt-6 pb-28 sm:px-5 sm:pt-8">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
@@ -589,7 +589,7 @@ function AttemptCard({ att }: { att: MockAttemptRecord }) {
         </div>
       </div>
 
-      <div className="mt-3 flex items-center justify-between gap-2 border-t border-line pt-2.5">
+      <div className="mt-3 flex flex-col gap-2.5 border-t border-line pt-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap gap-1.5 text-[11px]">
           {att.subjectBreakdown.map((sb) => (
             <span
@@ -601,15 +601,17 @@ function AttemptCard({ att }: { att: MockAttemptRecord }) {
           ))}
         </div>
 
-        {att.deckId ? (
-          <Link
-            href={`/quiz/?mockId=${encodeURIComponent(att.deckId)}&review=${encodeURIComponent(att.id)}`}
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-accent/35 bg-accent-soft px-2.5 py-1 text-xs font-semibold text-accent hover:opacity-90"
-          >
-            <Eye className="h-3.5 w-3.5" />
-            Review
-          </Link>
-        ) : null}
+        <Link
+          href={
+            att.deckId
+              ? `/quiz/?mockId=${encodeURIComponent(att.deckId)}&review=${encodeURIComponent(att.id)}`
+              : '/mock-builder/'
+          }
+          className="inline-flex w-full shrink-0 items-center justify-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-accent-hover sm:w-auto sm:py-1.5"
+        >
+          <Eye className="h-3.5 w-3.5" />
+          Review Solutions
+        </Link>
       </div>
     </article>
   );

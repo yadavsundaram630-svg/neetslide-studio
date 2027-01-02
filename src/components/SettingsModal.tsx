@@ -242,7 +242,7 @@ export function SettingsModal() {
       aria-labelledby="settings-title"
     >
       <div
-        className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-xl border border-line bg-surface p-5 sm:p-6"
+        className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-xl border border-line bg-surface px-5 pt-5 pb-28 sm:px-6 sm:pt-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-5 flex items-center justify-between border-b border-line pb-3.5">

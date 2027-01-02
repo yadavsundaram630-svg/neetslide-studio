@@ -1047,7 +1047,7 @@ function QuizPlayerInner() {
 
       {/* Main PPT Slide Stage */}
       <main
-        className="mx-auto flex w-full max-w-4xl flex-1 flex-col px-3 py-5 sm:px-5 sm:py-7"
+        className="mx-auto flex w-full max-w-4xl flex-1 flex-col px-3 pt-5 pb-28 sm:px-5 sm:pt-7"
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
       >
