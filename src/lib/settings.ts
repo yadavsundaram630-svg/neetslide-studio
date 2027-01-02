@@ -56,13 +56,70 @@ export function getEnvFirebaseConfig(): FirebaseUserConfig | undefined {
   };
 }
 
+/**
+ * Safely parses either strict JSON OR a raw Firebase Console JS object snippet
+ * (e.g. `const firebaseConfig = { apiKey: "...", ... };`) without using eval().
+ */
+export function parseFirebaseConfigInput(raw: string): FirebaseUserConfig {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error('Paste your Firebase Web App config first.');
+  }
+
+  let obj: Partial<FirebaseUserConfig> | null = null;
+  // 1) Try strict JSON first
+  try {
+    obj = JSON.parse(trimmed) as Partial<FirebaseUserConfig>;
+  } catch {
+    // 2) Fallback: extract key: "value" pairs safely from JS snippet
+    const extract = (key: keyof FirebaseUserConfig): string | undefined => {
+      const re = new RegExp(`(?:["']?${key}["']?)\\s*:\\s*["']([^"']+)["']`);
+      const m = trimmed.match(re);
+      return m?.[1]?.trim();
+    };
+    obj = {
+      apiKey: extract('apiKey'),
+      authDomain: extract('authDomain'),
+      projectId: extract('projectId'),
+      storageBucket: extract('storageBucket'),
+      messagingSenderId: extract('messagingSenderId'),
+      appId: extract('appId'),
+    };
+  }
+
+  const apiKey = obj?.apiKey?.trim();
+  const authDomain = obj?.authDomain?.trim();
+  const projectId = obj?.projectId?.trim();
+  const appId = obj?.appId?.trim();
+
+  if (!apiKey || !authDomain || !projectId || !appId) {
+    throw new Error('Config must include apiKey, authDomain, projectId, and appId.');
+  }
+
+  return {
+    apiKey,
+    authDomain,
+    projectId,
+    ...(obj?.storageBucket?.trim() ? { storageBucket: obj.storageBucket.trim() } : {}),
+    ...(obj?.messagingSenderId?.trim() ? { messagingSenderId: obj.messagingSenderId.trim() } : {}),
+    appId,
+  };
+}
+
 export function getActiveFirebaseConfig(): FirebaseUserConfig | undefined {
   const envCfg = getEnvFirebaseConfig();
   if (envCfg) return envCfg;
   const settings = loadSettings();
   const fc = settings.firebaseConfig;
   if (fc && fc.apiKey && fc.authDomain && fc.projectId && fc.appId) {
-    return fc;
+    return {
+      apiKey: fc.apiKey.trim(),
+      authDomain: fc.authDomain.trim(),
+      projectId: fc.projectId.trim(),
+      ...(fc.storageBucket?.trim() ? { storageBucket: fc.storageBucket.trim() } : {}),
+      ...(fc.messagingSenderId?.trim() ? { messagingSenderId: fc.messagingSenderId.trim() } : {}),
+      appId: fc.appId.trim(),
+    };
   }
   return undefined;
 }

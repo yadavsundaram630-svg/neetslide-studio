@@ -39,14 +39,23 @@ import type {
 let cachedApp: FirebaseApp | null = null;
 let cachedConfigKey = '';
 
+function hashConfigKey(key: string): string {
+  let h = 0;
+  for (let i = 0; i < key.length; i++) {
+    h = (Math.imul(31, h) + key.charCodeAt(i)) | 0;
+  }
+  return Math.abs(h).toString(36);
+}
+
 function getFirebaseApp(): { app: FirebaseApp; auth: Auth; db: Firestore } | null {
   const config = getActiveFirebaseConfig();
   if (!config) return null;
 
-  const key = `${config.apiKey}:${config.projectId}:${config.appId}`;
+  const key = `${config.apiKey}:${config.authDomain}:${config.projectId}:${config.appId}`;
   if (!cachedApp || cachedConfigKey !== key) {
-    const existing = getApps().find((a) => a.name === 'neetslide-studio');
-    cachedApp = existing ?? initializeApp(config, 'neetslide-studio');
+    const appName = `neetslide-studio-${hashConfigKey(key)}`;
+    const existing = getApps().find((a) => a.name === appName);
+    cachedApp = existing ?? initializeApp(config, appName);
     cachedConfigKey = key;
   }
 
@@ -390,6 +399,22 @@ export async function fbIncrementDailyLog(
       correct: increment(isCorrect ? 1 : 0),
       wrong: increment(isCorrect ? 0 : 1),
       updatedAt: Date.now(),
+    },
+    { merge: true },
+  );
+}
+
+export async function fbSaveDailyLog(uid: string, record: DailyLogRecord): Promise<void> {
+  const instance = getFirebaseApp();
+  if (!instance) throw new Error('Firebase not configured');
+  const ref = doc(instance.db, 'users', uid, 'dailyLogs', record.dateKey);
+  await setDoc(
+    ref,
+    {
+      solved: record.solved,
+      correct: record.correct,
+      wrong: record.wrong,
+      updatedAt: record.updatedAt || Date.now(),
     },
     { merge: true },
   );

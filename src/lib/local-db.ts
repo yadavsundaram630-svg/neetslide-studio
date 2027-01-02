@@ -345,6 +345,13 @@ export async function idbIncrementDailyLog(dateKey: string, isCorrect: boolean):
   return next;
 }
 
+export async function idbPutDailyLog(record: DailyLogRecord): Promise<void> {
+  const db = await openDB();
+  const tx = db.transaction(STORE_DAILY_LOGS, 'readwrite');
+  tx.objectStore(STORE_DAILY_LOGS).put(record);
+  await txDone(tx);
+}
+
 export async function idbSaveUploadResume(draft: UploadResumeDraft): Promise<void> {
   const db = await openDB();
   const tx = db.transaction(STORE_UPLOAD_RESUMES, 'readwrite');

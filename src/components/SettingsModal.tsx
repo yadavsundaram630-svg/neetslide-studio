@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   KeyRound,
@@ -11,17 +11,19 @@ import {
   AlertCircle,
   Loader2,
   Download,
+  Upload,
+  RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
 import { useApp } from '@/components/AppProvider';
-import { getEnvFirebaseConfig } from '@/lib/settings';
+import { getEnvFirebaseConfig, parseFirebaseConfigInput } from '@/lib/settings';
 import {
   DEFAULT_GEMINI_MODEL,
   GEMINI_FALLBACK_MODELS,
   normalizeGeminiModel,
 } from '@/lib/gemini-models';
 import { testAllKeysWithFallback } from '@/lib/aiClient';
-import { exportAllUserDataJson } from '@/lib/storage';
+import { exportAllUserDataJson, importAllUserDataJson } from '@/lib/storage';
 import type { KeyTestResult } from '@/lib/aiRouter';
 import type { FirebaseUserConfig, TimerMode } from '@/types/quiz';
 
@@ -35,6 +37,10 @@ export function SettingsModal() {
     toast,
     canInstallPwa,
     promptInstallPwa,
+    syncStatus,
+    syncMessage,
+    lastSyncedAt,
+    forceSyncNow,
   } = useApp();
 
   const [geminiApiKey, setGeminiApiKey] = useState(settings.geminiApiKey);
@@ -51,6 +57,8 @@ export function SettingsModal() {
   const [testingKeys, setTestingKeys] = useState(false);
   const [keyResults, setKeyResults] = useState<KeyTestResult[]>([]);
   const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
 
   const envFbConfigured = Boolean(getEnvFirebaseConfig());
 
@@ -118,6 +126,36 @@ export function SettingsModal() {
     }
   };
 
+  const handleImportJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const targetUser = user ?? {
+      uid: 'local-student',
+      displayName: 'Personal Workspace',
+      email: 'Stored locally in this browser (IndexedDB)',
+      photoURL: null,
+      mode: 'local' as const,
+    };
+
+    setImporting(true);
+    try {
+      const raw = await file.text();
+      const sum = await importAllUserDataJson(targetUser, raw);
+      const cloudNote = sum.pushedToCloud ? ' & pushed to Firestore' : ' (saved locally)';
+      toast(
+        `Restored ${sum.quizzes} quiz${sum.quizzes === 1 ? '' : 'zes'}, ${sum.mockAttempts} test${sum.mockAttempts === 1 ? '' : 's'}, ${sum.mistakes} mistake${sum.mistakes === 1 ? '' : 's'}, ${sum.flashcards} flashcard deck${sum.flashcards === 1 ? '' : 's'}${cloudNote}!`,
+        'success',
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to import backup JSON.';
+      toast(msg, 'error');
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const handleSave = () => {
     let parsedFb: FirebaseUserConfig | undefined = settings.firebaseConfig;
     const trimmed = fbJson.trim();
@@ -126,21 +164,13 @@ export function SettingsModal() {
         parsedFb = undefined;
       } else {
         try {
-          const obj = JSON.parse(trimmed) as Partial<FirebaseUserConfig>;
-          if (!obj.apiKey || !obj.authDomain || !obj.projectId || !obj.appId) {
-            setFbError('JSON must include apiKey, authDomain, projectId, and appId.');
-            return;
-          }
-          parsedFb = {
-            apiKey: obj.apiKey.trim(),
-            authDomain: obj.authDomain.trim(),
-            projectId: obj.projectId.trim(),
-            storageBucket: obj.storageBucket?.trim(),
-            messagingSenderId: obj.messagingSenderId?.trim(),
-            appId: obj.appId.trim(),
-          };
-        } catch {
-          setFbError('Invalid JSON. Paste the Firebase config object from Firebase Console.');
+          parsedFb = parseFirebaseConfigInput(trimmed);
+        } catch (err) {
+          setFbError(
+            err instanceof Error
+              ? err.message
+              : 'Invalid config. Paste the Firebase Web App config from Firebase Console.',
+          );
           return;
         }
       }
@@ -159,7 +189,12 @@ export function SettingsModal() {
       defaultTimerMode,
     });
     setSettingsOpen(false);
-    toast('Settings saved locally in this browser.', 'success');
+    toast(
+      parsedFb
+        ? 'Settings & Firebase config saved — ready to sync across devices.'
+        : 'Settings saved locally in this browser.',
+      'success',
+    );
   };
 
   const resultBySlot = (slot: 1 | 2 | 3 | 4) => keyResults.find((r) => r.slotIndex === slot);
@@ -418,12 +453,12 @@ export function SettingsModal() {
             </div>
           </section>
 
-          {/* Data Backup */}
-          <section className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+          {/* Data Backup & Restore */}
+          <section className="space-y-3 border-t border-line pt-4">
             <div>
-              <h3 className="text-sm font-medium text-ink">Full Library Backup</h3>
+              <h3 className="text-sm font-medium text-ink">Full Library Backup & Restore</h3>
               <p className="text-xs text-ink-secondary">
-                Export all quizzes, mistakes, mocks, flashcards & progress as JSON.
+                Export or restore all quizzes, test history, mistakes, flashcards & progress as JSON.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -439,19 +474,40 @@ export function SettingsModal() {
               ) : null}
               <button
                 type="button"
-                disabled={exporting}
+                disabled={exporting || importing}
                 onClick={handleBackupJson}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-subtle disabled:opacity-60"
               >
                 <Download className="h-3.5 w-3.5 text-accent" />
                 {exporting ? 'Exporting...' : 'Backup All Data (.json)'}
               </button>
+
+              <button
+                type="button"
+                disabled={importing || exporting}
+                onClick={() => importInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-accent/35 bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent transition hover:opacity-90 disabled:opacity-60"
+              >
+                {importing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Upload className="h-3.5 w-3.5" />
+                )}
+                {importing ? 'Restoring...' : 'Restore / Import Backup (.json)'}
+              </button>
+              <input
+                ref={importInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={handleImportJson}
+                className="sr-only"
+              />
             </div>
           </section>
 
-          {/* Optional Firebase Config */}
-          <section className="space-y-2 border-t border-line pt-4">
-            <div className="flex items-center justify-between">
+          {/* Optional Firebase Config & Live Sync Control */}
+          <section className="space-y-3 border-t border-line pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <label
                 htmlFor="firebase-config-json"
                 className="flex items-center gap-2 text-sm font-medium text-ink"
@@ -465,6 +521,7 @@ export function SettingsModal() {
                 </span>
               )}
             </div>
+
             {!envFbConfigured ? (
               <>
                 <textarea
@@ -478,6 +535,10 @@ export function SettingsModal() {
                   placeholder={`{\n  "apiKey": "...",\n  "authDomain": "your-app.firebaseapp.com",\n  "projectId": "your-app",\n  "appId": "..."\n}`}
                   className="w-full rounded-lg border border-line bg-canvas px-3 py-2 font-mono text-[11px] text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none"
                 />
+                <p className="text-[11px] text-ink-muted">
+                  Paste either JSON or the raw <span className="font-mono">firebaseConfig</span>{' '}
+                  snippet from Firebase Console. Saved locally and re-initialized on reload.
+                </p>
                 {fbError && (
                   <p className="flex items-center gap-1.5 text-xs text-wrong-text">
                     <AlertCircle className="h-3.5 w-3.5 shrink-0" />
@@ -490,6 +551,52 @@ export function SettingsModal() {
                 Firebase environment variables are configured for this deployment.
               </p>
             )}
+
+            {/* Force Sync Now + Clear Status Badge */}
+            <div className="space-y-2 rounded-xl border border-line bg-canvas p-3">
+              <button
+                type="button"
+                disabled={syncStatus === 'syncing'}
+                onClick={forceSyncNow}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-accent/35 bg-accent-soft px-3 py-2 text-xs font-semibold text-accent transition hover:opacity-90 disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`}
+                />
+                {syncStatus === 'syncing'
+                  ? 'Syncing...'
+                  : 'Force Sync Now (Upload & Pull)'}
+              </button>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-semibold ${
+                    syncStatus === 'synced'
+                      ? 'border-correct-border bg-correct-bg text-correct-text'
+                      : syncStatus === 'syncing'
+                        ? 'border-pyq-border bg-pyq-bg text-pyq-text'
+                        : syncStatus === 'error'
+                          ? 'border-wrong-border bg-wrong-bg text-wrong-text'
+                          : 'border-line bg-surface text-ink-secondary'
+                  }`}
+                >
+                  {syncStatus === 'synced' ? (
+                    <Check className="h-3 w-3" />
+                  ) : syncStatus === 'syncing' ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : syncStatus === 'error' ? (
+                    <AlertCircle className="h-3 w-3" />
+                  ) : null}
+                  {syncMessage || (user?.mode === 'firebase' ? 'Synced ✓' : 'Not Signed In')}
+                </span>
+
+                {lastSyncedAt ? (
+                  <span className="font-mono text-[10px] text-ink-muted">
+                    Last: {new Date(lastSyncedAt).toLocaleTimeString()}
+                  </span>
+                ) : null}
+              </div>
+            </div>
           </section>
         </div>
 

@@ -115,6 +115,15 @@ export default function TestSectionPage() {
     else if (!authLoading) setLoading(false);
   }, [authLoading, user, loadAll]);
 
+  useEffect(() => {
+    if (!user) return;
+    const onUpdated = () => {
+      loadAll();
+    };
+    window.addEventListener('neetslide-data-updated', onUpdated);
+    return () => window.removeEventListener('neetslide-data-updated', onUpdated);
+  }, [user, loadAll]);
+
   const countBySubject = useMemo(() => {
     const out: Record<Subject, number> = { Biology: 0, Physics: 0, Chemistry: 0 };
     for (const b of bundles) {

@@ -1,12 +1,13 @@
 'use client';
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   firebaseSignInWithGoogle,
   firebaseSignOut,
   isFirebaseConfigured,
   subscribeFirebaseAuth,
 } from '@/lib/firebase';
+import { syncAllDataWithFirestore } from '@/lib/storage';
 import {
   DEFAULT_SETTINGS,
   hasLocalSession,
@@ -29,6 +30,8 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
+export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error' | 'signed_out';
+
 interface AppContextValue {
   user: AuthUser | null;
   authLoading: boolean;
@@ -47,6 +50,10 @@ interface AppContextValue {
   toast: (message: string, kind?: ToastItem['kind']) => void;
   canInstallPwa: boolean;
   promptInstallPwa: () => Promise<void>;
+  syncStatus: SyncStatus;
+  syncMessage: string;
+  lastSyncedAt: number | null;
+  forceSyncNow: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -59,6 +66,13 @@ const LOCAL_USER: AuthUser = {
   mode: 'local',
 };
 
+function shortSyncError(err: unknown): string {
+  const code = (err as { code?: string })?.code;
+  const msg = err instanceof Error ? err.message : String(err || 'Sync failed');
+  if (code) return `${code}`;
+  return msg.replace(/^Firebase:\s*/i, '').slice(0, 80);
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -70,6 +84,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
 
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('signed_out');
+  const [syncMessage, setSyncMessage] = useState<string>('Not Signed In');
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const autoSyncedUidRef = useRef<string | null>(null);
+
   const clearAuthError = useCallback(() => setAuthErrorCode(null), []);
 
   const toast = useCallback((message: string, kind: ToastItem['kind'] = 'info') => {
@@ -79,6 +98,49 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3400);
   }, []);
+
+  const runCloudSync = useCallback(
+    async (targetUser: AuthUser, showToast = false) => {
+      if (targetUser.mode !== 'firebase') {
+        setSyncStatus('signed_out');
+        setSyncMessage('Not Signed In');
+        if (showToast) toast('Sign in with Google first to sync with Firestore.', 'info');
+        return;
+      }
+      setSyncStatus('syncing');
+      setSyncMessage('Syncing...');
+      try {
+        const res = await syncAllDataWithFirestore(targetUser);
+        setSyncStatus('synced');
+        setSyncMessage('Synced ✓');
+        setLastSyncedAt(res.syncedAt);
+        if (showToast) {
+          toast(
+            res.uploaded > 0 || res.pulled > 0
+              ? `Synced ✓ (Uploaded ${res.uploaded}, Pulled ${res.pulled})`
+              : 'Synced ✓ — everything is already up to date.',
+            'success',
+          );
+        }
+      } catch (err) {
+        const shortErr = shortSyncError(err);
+        setSyncStatus('error');
+        setSyncMessage(shortErr);
+        if (showToast) toast(`Sync error: ${shortErr}`, 'error');
+      }
+    },
+    [toast],
+  );
+
+  const forceSyncNow = useCallback(async () => {
+    if (!user || user.mode !== 'firebase') {
+      setSyncStatus('signed_out');
+      setSyncMessage('Not Signed In');
+      toast('Sign in with Google first to sync with Firestore.', 'info');
+      return;
+    }
+    await runCloudSync(user, true);
+  }, [user, runCloudSync, toast]);
 
   // Listen for Android Chrome / Desktop beforeinstallprompt
   useEffect(() => {
@@ -126,6 +188,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setFirebaseReady(ready);
 
     if (!ready) {
+      setSyncStatus('signed_out');
+      setSyncMessage('Not Signed In');
       if (hasLocalSession()) {
         setUser(LOCAL_USER);
       } else {
@@ -139,23 +203,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (fbUser) {
         setLocalSession(false);
         setAuthErrorCode(null);
-        setUser({
+        const activeUser: AuthUser = {
           uid: fbUser.uid,
           displayName: fbUser.displayName,
           email: fbUser.email,
           photoURL: fbUser.photoURL,
           mode: 'firebase',
-        });
+        };
+        setUser(activeUser);
+        if (autoSyncedUidRef.current !== fbUser.uid) {
+          autoSyncedUidRef.current = fbUser.uid;
+          runCloudSync(activeUser, false).catch(() => {});
+        }
       } else if (hasLocalSession()) {
+        autoSyncedUidRef.current = null;
+        setSyncStatus('signed_out');
+        setSyncMessage('Not Signed In');
         setUser(LOCAL_USER);
       } else {
+        autoSyncedUidRef.current = null;
+        setSyncStatus('signed_out');
+        setSyncMessage('Not Signed In');
         setUser(null);
       }
       setAuthLoading(false);
     });
 
     return () => unsub();
-  }, [settings.firebaseConfig]);
+  }, [settings.firebaseConfig, runCloudSync]);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => {
@@ -177,14 +252,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       const fbUser = await firebaseSignInWithGoogle();
       setLocalSession(false);
-      setUser({
+      const activeUser: AuthUser = {
         uid: fbUser.uid,
         displayName: fbUser.displayName,
         email: fbUser.email,
         photoURL: fbUser.photoURL,
         mode: 'firebase',
-      });
-      toast('Signed in with Google — Firestore sync active.', 'success');
+      };
+      setUser(activeUser);
+      toast('Signed in with Google — syncing cloud data...', 'success');
+      autoSyncedUidRef.current = fbUser.uid;
+      runCloudSync(activeUser, true).catch(() => {});
     } catch (err) {
       const code = (err as { code?: string })?.code ?? null;
       if (code === 'auth/unauthorized-domain') {
@@ -197,21 +275,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       throw err;
     }
-  }, [toast]);
+  }, [toast, runCloudSync]);
 
   const enterLocalMode = useCallback(() => {
     setLocalSession(true);
     setAuthErrorCode(null);
+    setSyncStatus('signed_out');
+    setSyncMessage('Not Signed In');
     setUser(LOCAL_USER);
     toast('Opened Personal Local Workspace (IndexedDB).', 'success');
   }, [toast]);
 
   const signOut = useCallback(async () => {
     setLocalSession(false);
+    autoSyncedUidRef.current = null;
     if (user?.mode === 'firebase') {
       await firebaseSignOut();
     }
     setUser(null);
+    setSyncStatus('signed_out');
+    setSyncMessage('Not Signed In');
+    setLastSyncedAt(null);
     toast('Signed out.');
   }, [user, toast]);
 
@@ -235,6 +319,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         toast,
         canInstallPwa: Boolean(installEvent),
         promptInstallPwa,
+        syncStatus,
+        syncMessage,
+        lastSyncedAt,
+        forceSyncNow,
       }}
     >
       {children}

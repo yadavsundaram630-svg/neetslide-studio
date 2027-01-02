@@ -116,6 +116,15 @@ export default function DashboardPage() {
     }
   }, [user, loadLibrary]);
 
+  useEffect(() => {
+    if (!user) return;
+    const onUpdated = () => {
+      loadLibrary();
+    };
+    window.addEventListener('neetslide-data-updated', onUpdated);
+    return () => window.removeEventListener('neetslide-data-updated', onUpdated);
+  }, [user, loadLibrary]);
+
   const globalStats = useMemo(() => computeGlobalStats(bundles), [bundles]);
   const dailyStats = useMemo(() => computeDailyStreak(dailyLogs), [dailyLogs]);
   const topicHeatmap = useMemo(() => computeTopicHeatmap(bundles), [bundles]);
