@@ -143,13 +143,13 @@ function buildSlots(pool: AiKeyPool, task: AiTaskKind): SlotDef[] {
       supportsVision: false,
     });
   }
-  if (task === 'text' && pool.openrouterKey) {
+  if (pool.openrouterKey) {
     slots.push({
       slotIndex: 4,
       provider: 'openrouter',
-      label: 'Backup Key #4 (OpenRouter)',
+      label: task === 'vision' ? 'Backup Key #4 (OpenRouter Vision)' : 'Backup Key #4 (OpenRouter)',
       apiKey: pool.openrouterKey,
-      supportsVision: false,
+      supportsVision: true,
     });
   }
   return slots;
@@ -338,11 +338,23 @@ async function callOpenAiCompatibleSlot(params: {
   apiKey: string;
   models: string[];
   prompt: string;
+  parts?: AiVisionPart[];
   temperature: number;
   timeoutMs: number;
   extraHeaders?: Record<string, string>;
 }): Promise<{ text: string; modelUsed: string }> {
   let lastErr: unknown;
+  const hasImages = Boolean(params.parts?.some((p) => p.inlineData));
+  const userContent = hasImages
+    ? (params.parts ?? []).map((p) =>
+        p.inlineData
+          ? {
+              type: 'image_url',
+              image_url: { url: `data:${p.inlineData.mimeType};base64,${p.inlineData.data}` },
+            }
+          : { type: 'text', text: p.text || '' },
+      )
+    : params.prompt;
 
   for (let i = 0; i < params.models.length; i++) {
     const model = params.models[i];
@@ -361,14 +373,14 @@ async function callOpenAiCompatibleSlot(params: {
         body: JSON.stringify({
           model,
           temperature: params.temperature,
-          response_format: { type: 'json_object' },
+          ...(hasImages ? {} : { response_format: { type: 'json_object' } }),
           messages: [
             {
               role: 'system',
               content:
                 'Return ONLY a single valid JSON object. Escape all LaTeX backslashes properly for JSON (e.g. "\\\\frac{1}{2}"). Do not wrap output in markdown fences.',
             },
-            { role: 'user', content: params.prompt },
+            { role: 'user', content: userContent },
           ],
         }),
       });
@@ -481,8 +493,12 @@ export async function routeAiJson<T>(params: {
           raw = await callOpenAiCompatibleSlot({
             endpoint: 'https://openrouter.ai/api/v1/chat/completions',
             apiKey: slot.apiKey,
-            models: OPENROUTER_DEFAULT_MODELS,
+            models:
+              params.task === 'vision'
+                ? ['google/gemma-3-27b-it:free']
+                : OPENROUTER_DEFAULT_MODELS,
             prompt: params.prompt,
+            parts: params.task === 'vision' ? geminiParts : undefined,
             temperature,
             timeoutMs,
             extraHeaders: {

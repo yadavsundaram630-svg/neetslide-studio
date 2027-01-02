@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { TopNav } from '@/components/TopNav';
 import { FormattedStem } from '@/components/FormattedStem';
+import { ZoomableDiagram } from '@/components/ZoomableDiagram';
 import { useApp } from '@/components/AppProvider';
 import {
   getAllFullQuizzes,
@@ -365,12 +366,22 @@ export default function MistakeNotebookPage() {
                 </div>
 
                 {question ? (
-                  <p className="text-sm font-medium leading-relaxed text-ink">
-                    <span className="mr-1.5 font-mono text-xs text-ink-muted">
-                      Q{question.qNum}
-                    </span>
-                    <FormattedStem text={question.question} highlightTraps />
-                  </p>
+                  <div className="space-y-3">
+                    <p className="text-sm font-medium leading-relaxed text-ink">
+                      <span className="mr-1.5 font-mono text-xs text-ink-muted">
+                        Q{question.qNum}
+                      </span>
+                      <FormattedStem text={question.question} highlightTraps />
+                    </p>
+                    {question.imageDataUri ? (
+                      <ZoomableDiagram
+                        src={question.imageDataUri}
+                        alt={`Q${question.qNum} diagram`}
+                        className="max-h-56 w-auto max-w-full rounded object-contain"
+                        containerClassName="flex justify-center rounded-xl border border-line bg-white p-2.5"
+                      />
+                    ) : null}
+                  </div>
                 ) : (
                   <p className="text-xs italic text-ink-muted">
                     Source question from &ldquo;{quizTitle}&rdquo; is no longer in your library.

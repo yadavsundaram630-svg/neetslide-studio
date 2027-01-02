@@ -19,6 +19,7 @@ import {
 import { FormattedQuestion } from '@/components/FormattedQuestion';
 import { FormattedStem } from '@/components/FormattedStem';
 import { VoiceReadAloud } from '@/components/VoiceReadAloud';
+import { ZoomableDiagram } from '@/components/ZoomableDiagram';
 import { useApp } from '@/components/AppProvider';
 import { explainInHinglishWithFallback, type AiRouteMeta } from '@/lib/gemini';
 import { buildKeyPoolFromSettings } from '@/lib/aiClient';
@@ -493,13 +494,12 @@ export function MockResultReview({
               </div>
 
               {currentQ.imageDataUri ? (
-                <div className="mb-5 flex justify-center rounded-xl border border-line bg-white p-3">
-                  <img
-                    src={currentQ.imageDataUri}
-                    alt={`Q${currentQ.qNum} diagram`}
-                    className="max-h-72 w-auto max-w-full rounded object-contain"
-                  />
-                </div>
+                <ZoomableDiagram
+                  src={currentQ.imageDataUri}
+                  alt={`Q${currentQ.qNum} diagram`}
+                  className="max-h-72 w-auto max-w-full rounded object-contain"
+                  containerClassName="mb-5 flex justify-center rounded-xl border border-line bg-white p-3"
+                />
               ) : null}
 
               {/* Read-Only Options */}

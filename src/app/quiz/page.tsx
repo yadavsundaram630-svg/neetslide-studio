@@ -33,6 +33,7 @@ import { FormattedStem } from '@/components/FormattedStem';
 import { VoiceReadAloud } from '@/components/VoiceReadAloud';
 import { ConfirmModal } from '@/components/ConfirmModal';
 import { MockResultReview } from '@/components/MockResultReview';
+import { ZoomableDiagram } from '@/components/ZoomableDiagram';
 import { useApp } from '@/components/AppProvider';
 import { playCorrectSound, playWrongSound } from '@/lib/audio';
 import { explainInHinglishWithFallback, type AiRouteMeta } from '@/lib/gemini';
@@ -1254,15 +1255,14 @@ function QuizPlayerInner() {
 
                 {/* Optional Cropped Diagram or OMR Full Page */}
                 {currentQ.imageDataUri ? (
-                  <div className="mb-6 flex justify-center rounded-xl border border-line bg-white p-3">
-                    <img
-                      src={currentQ.imageDataUri}
-                      alt={`Question ${currentQ.qNum} diagram`}
-                      className={`w-auto max-w-full rounded object-contain ${
-                        meta.mode === 'omr' ? 'max-h-[58vh]' : 'max-h-80'
-                      }`}
-                    />
-                  </div>
+                  <ZoomableDiagram
+                    src={currentQ.imageDataUri}
+                    alt={`Question ${currentQ.qNum} diagram`}
+                    className={`w-auto max-w-full rounded object-contain ${
+                      meta.mode === 'omr' ? 'max-h-[58vh]' : 'max-h-80'
+                    }`}
+                    containerClassName="mb-6 flex justify-center rounded-xl border border-line bg-white p-3"
+                  />
                 ) : null}
 
                 {/* 4 Tactile Options */}

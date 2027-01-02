@@ -3,6 +3,7 @@ import 'katex/dist/katex.min.css';
 import { AppProvider } from '@/components/AppProvider';
 import { SettingsModal } from '@/components/SettingsModal';
 import { PwaRegister } from '@/components/PwaRegister';
+import { MobileBottomNav } from '@/components/MobileBottomNav';
 import { publicAssetPath } from '@/lib/settings';
 import './globals.css';
 
@@ -48,6 +49,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <AppProvider>
           <PwaRegister />
           {children}
+          <MobileBottomNav />
           <SettingsModal />
         </AppProvider>
       </body>

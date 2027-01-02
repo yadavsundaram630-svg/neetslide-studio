@@ -2,6 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import {
   BookOpenCheck,
   Moon,
@@ -21,7 +22,28 @@ interface TopNavProps {
   rightSlot?: React.ReactNode;
 }
 
+const DESKTOP_NAV = [
+  { href: '/', label: 'Library', match: (p: string) => p === '/' || p === '' },
+  {
+    href: '/tests/',
+    label: 'Tests',
+    match: (p: string) => p.startsWith('/tests') || p.startsWith('/mock-builder'),
+  },
+  {
+    href: '/upload/',
+    label: 'Upload',
+    match: (p: string) => p.startsWith('/upload') || p.startsWith('/verify'),
+  },
+  {
+    href: '/mistakes/',
+    label: 'Mistakes',
+    match: (p: string) => p.startsWith('/mistakes') || p.startsWith('/revision'),
+  },
+];
+
 export function TopNav({ backHref, backLabel, rightSlot }: TopNavProps) {
+  const pathname = usePathname() || '/';
+  const isQuizStage = pathname.startsWith('/quiz');
   const {
     user,
     theme,
@@ -62,7 +84,7 @@ export function TopNav({ backHref, backLabel, rightSlot }: TopNavProps) {
 
           {user && !backHref ? (
             <span
-              className="hidden items-center gap-1 rounded-md border border-line bg-canvas px-2 py-0.5 text-[11px] font-medium text-ink-muted md:inline-flex"
+              className="hidden items-center gap-1 rounded-md border border-line bg-canvas px-2 py-0.5 text-[11px] font-medium text-ink-muted lg:inline-flex"
               title={
                 user.mode === 'firebase'
                   ? 'Synced with Firebase Cloud Firestore'
@@ -81,6 +103,31 @@ export function TopNav({ backHref, backLabel, rightSlot }: TopNavProps) {
                 </>
               )}
             </span>
+          ) : null}
+
+          {/* Standalone Desktop Primary Navigation (hidden on distraction-free Quiz Player) */}
+          {user && !isQuizStage ? (
+            <nav
+              aria-label="Primary navigation"
+              className="ml-2 hidden items-center gap-1 md:flex"
+            >
+              {DESKTOP_NAV.map((item) => {
+                const active = item.match(pathname);
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                      active
+                        ? 'bg-accent-soft text-accent'
+                        : 'text-ink-secondary hover:bg-subtle hover:text-ink'
+                    }`}
+                  >
+                    {item.label}
+                  </Link>
+                );
+              })}
+            </nav>
           ) : null}
         </div>
 

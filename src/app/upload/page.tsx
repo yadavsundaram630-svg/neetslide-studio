@@ -13,8 +13,11 @@ import {
   ArrowRight,
   RotateCcw,
   Trash2,
+  Crop,
+  X,
 } from 'lucide-react';
 import { TopNav } from '@/components/TopNav';
+import { DiagramCropper } from '@/components/DiagramCropper';
 import { useApp } from '@/components/AppProvider';
 import {
   extractTextFromPdf,
@@ -28,6 +31,10 @@ import { formatFriendlyAiError } from '@/lib/aiRouter';
 import { detectSubjectFromText } from '@/lib/subject-detect';
 import { runThreeWayVerification } from '@/lib/verify-three-way';
 import {
+  autoCropDiagramsForPdfPages,
+  type DetectedDiagramItem,
+} from '@/lib/diagram-autocrop';
+import {
   buildQuizMetaFromQuestions,
   deleteUploadResume,
   getLatestUploadResume,
@@ -38,6 +45,7 @@ import {
 } from '@/lib/storage';
 import type {
   OptionNumber,
+  QuizMeta,
   QuizMode,
   QuizQuestion,
   Subject,
@@ -110,6 +118,18 @@ function UploadStudioInner() {
 
   // v2 Resumable batch draft state
   const [pendingResume, setPendingResume] = useState<UploadResumeDraft | null>(null);
+
+  // AI Auto-Crop Detected Diagrams Preview state
+  const [diagramPreview, setDiagramPreview] = useState<{
+    quizId: string;
+    meta: QuizMeta;
+    questions: QuizQuestion[];
+    detected: DetectedDiagramItem[];
+    highResPages: Record<number, string>;
+    summaryToast: string;
+  } | null>(null);
+  const [recropTarget, setRecropTarget] = useState<DetectedDiagramItem | null>(null);
+  const [savingFinal, setSavingFinal] = useState(false);
 
   useEffect(() => {
     getLatestUploadResume()
@@ -228,6 +248,8 @@ function UploadStudioInner() {
 
       let start = 1;
       let end = 1;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let loadedPdfDoc: any = null;
       const renderedPages: Record<number, string> = resumeFrom ? { ...resumeFrom.renderedPages } : {};
       const allPagePayloads: ParsedPagePayload[] = [];
 
@@ -247,6 +269,7 @@ function UploadStudioInner() {
       } else if (pdfFile) {
         setStatusMessage('Loading PDF document...');
         const pdfDoc = await loadPdfDocument(pdfFile);
+        loadedPdfDoc = pdfDoc;
         start = resumeFrom
           ? resumeFrom.fromPage
           : Math.max(1, Math.min(pdfDoc.numPages, Number.parseInt(pageStart, 10) || 1));
@@ -411,6 +434,9 @@ function UploadStudioInner() {
       }
 
       let verifySummaryToast = `Extracted ${questions.length} question${questions.length === 1 ? '' : 's'} — review before locking in.`;
+      let detectedDiagrams: DetectedDiagramItem[] = [];
+      let highResPages: Record<number, string> = {};
+
       if (mode === 'structured' || resumeFrom) {
         setStatusMessage('Running 3-way question & answer key verification...');
         const verified = await runThreeWayVerification({
@@ -422,10 +448,26 @@ function UploadStudioInner() {
         });
         questions = verified.questions;
         verifySummaryToast = `Verified: ${verified.verifiedCount}/${questions.length} (3/3) • Needs Review: ${verified.needsReviewCount}`;
+
+        if (loadedPdfDoc) {
+          setStatusMessage('Scanning PDF pages at high-res (2.0×) for diagrams...');
+          const autoDiag = await autoCropDiagramsForPdfPages({
+            pdfDoc: loadedPdfDoc,
+            questions,
+            pool: buildKeyPoolFromSettings(settings),
+            onProgress: (msg) => setStatusMessage(msg),
+          });
+          questions = autoDiag.questions;
+          detectedDiagrams = autoDiag.detected;
+          highResPages = autoDiag.highResPages;
+          if (detectedDiagrams.length > 0) {
+            verifySummaryToast += ` • ${detectedDiagrams.length} diagram${detectedDiagrams.length === 1 ? '' : 's'} cropped`;
+          }
+        }
       }
 
       setStatusMessage('Caching PDF pages for drag-to-crop Verification Studio...');
-      await saveDraftPages(quizId, renderedPages);
+      await saveDraftPages(quizId, { ...renderedPages, ...highResPages });
 
       const meta = buildQuizMetaFromQuestions({
         id: quizId,
@@ -447,8 +489,20 @@ function UploadStudioInner() {
       }
 
       setProgressPct(100);
-      toast(verifySummaryToast, 'success');
-      router.push(`/verify/?id=${encodeURIComponent(quizId)}`);
+      if (detectedDiagrams.length > 0) {
+        setDiagramPreview({
+          quizId,
+          meta,
+          questions,
+          detected: detectedDiagrams,
+          highResPages: { ...renderedPages, ...highResPages },
+          summaryToast: verifySummaryToast,
+        });
+        toast(`Detected & cropped ${detectedDiagrams.length} diagram(s)! Review below before continuing.`, 'success');
+      } else {
+        toast(verifySummaryToast, 'success');
+        router.push(`/verify/?id=${encodeURIComponent(quizId)}`);
+      }
     } catch (err) {
       console.error(err);
       setErrorMsg(formatFriendlyAiError(err));
@@ -460,6 +514,59 @@ function UploadStudioInner() {
   const handleStart = async (e: React.FormEvent) => {
     e.preventDefault();
     await runParsing();
+  };
+
+  const handleRemoveDiagram = (item: DetectedDiagramItem) => {
+    setDiagramPreview((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        detected: prev.detected.filter((d) => d.id !== item.id),
+        questions: prev.questions.map((q) =>
+          q.id === item.questionId ? { ...q, imageDataUri: undefined, hasDiagram: false } : q,
+        ),
+      };
+    });
+    toast(`Removed diagram from Q${item.questionNumber}.`);
+  };
+
+  const handleApplyRecrop = (dataUrl: string) => {
+    if (!recropTarget) return;
+    setDiagramPreview((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        detected: prev.detected.map((d) =>
+          d.id === recropTarget.id ? { ...d, dataUrl } : d,
+        ),
+        questions: prev.questions.map((q) =>
+          q.id === recropTarget.questionId ? { ...q, imageDataUri: dataUrl, hasDiagram: true } : q,
+        ),
+      };
+    });
+    toast(`Updated crop for Q${recropTarget.questionNumber}.`, 'success');
+    setRecropTarget(null);
+  };
+
+  const handleContinueAfterDiagrams = async () => {
+    if (!diagramPreview) return;
+    setSavingFinal(true);
+    try {
+      const activeUser = user ?? {
+        uid: 'local-student',
+        displayName: 'Personal Workspace',
+        email: 'Stored locally in this browser (IndexedDB)',
+        photoURL: null,
+        mode: 'local' as const,
+      };
+      await saveQuiz(activeUser, diagramPreview.meta, diagramPreview.questions);
+      toast(diagramPreview.summaryToast, 'success');
+      router.push(`/verify/?id=${encodeURIComponent(diagramPreview.quizId)}`);
+    } catch {
+      toast('Could not save updated diagram crops.', 'error');
+    } finally {
+      setSavingFinal(false);
+    }
   };
 
   return (
@@ -476,6 +583,123 @@ function UploadStudioInner() {
             batch so you can resume anytime without wasting API quota.
           </p>
         </div>
+
+        {/* Detected Diagrams Preview & Safety Strip */}
+        {diagramPreview ? (
+          <section className="space-y-4 rounded-2xl border border-accent/40 bg-surface p-5 sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-base font-bold text-ink">
+                  Detected Diagrams ({diagramPreview.detected.length})
+                </h2>
+                <p className="mt-0.5 text-xs text-ink-secondary">
+                  {diagramPreview.summaryToast} — Remove any bogus crop or re-crop directly from
+                  its PDF page before continuing.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingFinal}
+                onClick={handleContinueAfterDiagrams}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-white transition hover:bg-accent-hover disabled:opacity-60"
+              >
+                {savingFinal ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Saving...
+                  </>
+                ) : (
+                  <>
+                    Save & Open Verification Studio <ArrowRight className="h-3.5 w-3.5" />
+                  </>
+                )}
+              </button>
+            </div>
+
+            {diagramPreview.detected.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-line bg-canvas px-4 py-6 text-center text-xs text-ink-muted">
+                All auto-cropped diagrams removed. You can still manually crop inside Verification
+                Studio.
+              </p>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {diagramPreview.detected.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex flex-col justify-between gap-3 rounded-xl border border-line bg-canvas p-3"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="rounded bg-accent-soft px-2 py-0.5 font-mono font-bold text-accent">
+                          Q{item.questionNumber} · Pg {item.pageNumber}
+                        </span>
+                        {item.section ? (
+                          <span className="truncate font-mono text-[10px] text-ink-muted">
+                            {item.section}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex h-36 items-center justify-center overflow-hidden rounded-lg border border-line bg-white p-2">
+                        <img
+                          src={item.dataUrl}
+                          alt={item.label}
+                          className="max-h-full w-auto max-w-full object-contain"
+                        />
+                      </div>
+                      <p className="truncate text-xs font-medium text-ink">{item.label}</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setRecropTarget(item)}
+                        className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-subtle"
+                      >
+                        <Crop className="h-3.5 w-3.5 text-accent" /> Re-crop
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveDiagram(item)}
+                        className="inline-flex items-center justify-center gap-1 rounded-lg border border-wrong-border/60 bg-wrong-bg px-2.5 py-1.5 text-xs font-medium text-wrong-text hover:opacity-90"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> Remove
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        ) : null}
+
+        {/* Re-crop Modal */}
+        {recropTarget && diagramPreview?.highResPages[recropTarget.pageNumber] ? (
+          <div
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-5"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="max-h-[92vh] w-full max-w-3xl space-y-3 overflow-y-auto rounded-2xl border border-line bg-surface p-4 sm:p-5">
+              <div className="flex items-center justify-between gap-2 border-b border-line pb-2.5">
+                <div>
+                  <h3 className="font-display text-sm font-bold text-ink">
+                    Re-crop Diagram for Q{recropTarget.questionNumber} (Page {recropTarget.pageNumber})
+                  </h3>
+                  <p className="text-xs text-ink-secondary">{recropTarget.label}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRecropTarget(null)}
+                  className="rounded-lg border border-line p-1.5 text-ink-secondary hover:bg-subtle"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <DiagramCropper
+                pageImageUrl={diagramPreview.highResPages[recropTarget.pageNumber]}
+                onAttachCrop={(dataUrl) => handleApplyRecrop(dataUrl)}
+              />
+            </div>
+          </div>
+        ) : null}
 
         {/* v2 Resumable Parse Banner */}
         {pendingResume && !processing && pendingResume.nextPage <= pendingResume.toPage ? (
