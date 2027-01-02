@@ -233,6 +233,7 @@ async function parseBatchViaServerApi(params: {
   if (!res.ok) {
     const contentType = res.headers.get('content-type') || '';
     let errMsg = `HTTP ${res.status}`;
+    let diagnostic = '';
     let hasJsonError = false;
     if (contentType.includes('application/json')) {
       try {
@@ -241,6 +242,9 @@ async function parseBatchViaServerApi(params: {
           errMsg = json.error;
           hasJsonError = true;
         }
+        if (json?.diagnostic) {
+          diagnostic = String(json.diagnostic);
+        }
       } catch {
         // ignore json parse error
       }
@@ -248,8 +252,10 @@ async function parseBatchViaServerApi(params: {
     if (res.status === 404 && !hasJsonError) {
       throw Object.assign(new Error('STATIC_NO_API'), { code: 'STATIC_NO_API' });
     }
-    const err = new Error(errMsg) as Error & { status?: number };
-    err.status = res.status;
+    const err = Object.assign(new Error(errMsg), {
+      status: res.status,
+      ...(diagnostic ? { diagnostic } : {}),
+    });
     throw err;
   }
 
@@ -263,12 +269,23 @@ async function parseBatchViaServerApi(params: {
   };
 }
 
-function isRateLimitError(err: unknown): boolean {
+function isRetryableBusyBatchError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const e = err as { status?: number; message?: string };
-  if (e.status === 429) return true;
+  if (e.status && [408, 429, 500, 502, 503, 504].includes(e.status)) return true;
   const msg = (e.message || '').toLowerCase();
-  return msg.includes('429') || msg.includes('rate limit') || msg.includes('resource_exhausted') || msg.includes('quota');
+  return (
+    msg.includes('429') ||
+    msg.includes('503') ||
+    msg.includes('504') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('rate limit') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('busy')
+  );
 }
 
 function sleep(ms: number) {
@@ -276,8 +293,8 @@ function sleep(ms: number) {
 }
 
 /**
- * Parses a batch of 2–3 PDF page images with multi-key failover (Slot 1 -> Slot 2),
- * exponential backoff on 429 rate limits, and static-host direct browser fallback.
+ * Parses a small 1–2 page PDF batch with multi-model + multi-key failover
+ * and exponential backoff (1.5s, 3s, 5s) on 503/429/UNAVAILABLE errors.
  */
 export async function parsePdfBatchWithRetry(params: {
   apiKey?: string;
@@ -294,8 +311,9 @@ export async function parsePdfBatchWithRetry(params: {
     geminiKey1: params.apiKey,
     preferredGeminiModel: params.model,
   };
-  const hasVisionKey = Boolean(pool.geminiKey1 || pool.geminiKey2);
-  const maxAttempts = 3;
+  const hasVisionKey = Boolean(pool.geminiKey1 || pool.geminiKey2 || pool.openrouterKey);
+  const backoffMsList = [1500, 3000, 5000];
+  const maxAttempts = 1 + backoffMsList.length;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
@@ -339,10 +357,10 @@ export async function parsePdfBatchWithRetry(params: {
         throw innerErr;
       }
     } catch (err) {
-      if (isRateLimitError(err) && attempt < maxAttempts) {
-        const waitSec = Math.min(20, 3 * 2 ** (attempt - 1));
-        params.onRetryWait?.(attempt, waitSec);
-        await sleep(waitSec * 1000);
+      if (isRetryableBusyBatchError(err) && attempt < maxAttempts) {
+        const waitMs = backoffMsList[attempt - 1];
+        params.onRetryWait?.(attempt, Math.round((waitMs / 1000) * 10) / 10);
+        await sleep(waitMs);
         continue;
       }
       throw err;

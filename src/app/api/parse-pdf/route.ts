@@ -5,7 +5,12 @@ import {
   type ParsedPagePayload,
   type RawGeminiQuestion,
 } from '@/lib/gemini';
-import { extractKeyPoolFromRequest, formatFriendlyAiError, routeAiJson } from '@/lib/aiRouter';
+import {
+  extractAiErrorDiagnostic,
+  extractKeyPoolFromRequest,
+  formatFriendlyAiError,
+  routeAiJson,
+} from '@/lib/aiRouter';
 import { isModelNotFoundError } from '@/lib/gemini-models';
 import type { Subject } from '@/types/quiz';
 
@@ -24,8 +29,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'No PDF pages supplied.' }, { status: 400 });
     }
 
-    // Vercel 10-second serverless timeout guard: cap batch size to 3 pages max per request
-    const cappedPages = body.pages.slice(0, 3);
+    // Small 1–2 page batch cap to prevent 503 overload and Vercel timeouts
+    const cappedPages = body.pages.slice(0, 2);
     const pool = extractKeyPoolFromRequest(req, body.model);
 
     const prompt = buildNeetParsePrompt({
@@ -62,9 +67,10 @@ export async function POST(req: Request) {
     });
   } catch (err: unknown) {
     const message = formatFriendlyAiError(err);
+    const diagnostic = extractAiErrorDiagnostic(err);
     const rawMsg = err instanceof Error ? err.message : '';
     const isBusy = /429|503|504|408|quota|rate|resource_exhausted|unavailable|high demand|overloaded/i.test(rawMsg);
     const status = (err as { status?: number })?.status || (isBusy ? 503 : isModelNotFoundError(err) ? 404 : 500);
-    return NextResponse.json({ error: message }, { status });
+    return NextResponse.json({ error: message, diagnostic }, { status });
   }
 }

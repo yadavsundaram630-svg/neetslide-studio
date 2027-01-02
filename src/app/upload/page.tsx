@@ -27,7 +27,7 @@ import {
 import { parseAnswerKeyText } from '@/lib/answer-key';
 import { parsePdfBatchWithRetry, type ParsedPagePayload } from '@/lib/gemini';
 import { buildKeyPoolFromSettings } from '@/lib/aiClient';
-import { formatFriendlyAiError } from '@/lib/aiRouter';
+import { extractAiErrorDiagnostic, formatFriendlyAiError } from '@/lib/aiRouter';
 import { detectSubjectFromText } from '@/lib/subject-detect';
 import { runThreeWayVerification } from '@/lib/verify-three-way';
 import {
@@ -106,7 +106,7 @@ function UploadStudioInner() {
   const [subjectAutoSuggested, setSubjectAutoSuggested] = useState(false);
   const [subjectManuallyPicked, setSubjectManuallyPicked] = useState(Boolean(querySubject));
   const [mode, setMode] = useState<QuizMode>('structured');
-  const [batchSize, setBatchSize] = useState<number>(3);
+  const [batchSize, setBatchSize] = useState<number>(2);
   const [pageStart, setPageStart] = useState<string>('1');
   const [pageEnd, setPageEnd] = useState<string>('');
   const [totalPdfPages, setTotalPdfPages] = useState<number | null>(null);
@@ -115,6 +115,7 @@ function UploadStudioInner() {
   const [statusMessage, setStatusMessage] = useState('');
   const [progressPct, setProgressPct] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
+  const [errorDiagnostic, setErrorDiagnostic] = useState('');
 
   // v2 Resumable batch draft state
   const [pendingResume, setPendingResume] = useState<UploadResumeDraft | null>(null);
@@ -205,6 +206,7 @@ function UploadStudioInner() {
 
   const runParsing = async (resumeFrom?: UploadResumeDraft) => {
     setErrorMsg('');
+    setErrorDiagnostic('');
 
     if (!user) {
       enterLocalMode();
@@ -327,12 +329,12 @@ function UploadStudioInner() {
         });
         setProgressPct(92);
       } else {
-        // Resumable batch parsing with 4-slot AI failover (capped at 3 pages for Vercel 10s guard)
+        // Resumable small-batch parsing (1–2 pages per request) with multi-model + multi-key failover
         const completedSet = new Set<number>(resumeFrom?.completedPages ?? []);
         let rawQuestions: QuizQuestion[] = resumeFrom ? [...resumeFrom.questions] : [];
         const remainingPayloads = allPagePayloads.filter((p) => !completedSet.has(p.pageNumber));
-        const activeModel = settings.geminiModel || 'gemini-3.5-flash-lite';
-        const cappedBatch = Math.min(3, Math.max(1, effectiveBatch));
+        const activeModel = settings.geminiModel || 'gemini-2.5-flash-lite';
+        const cappedBatch = Math.min(2, Math.max(1, effectiveBatch));
 
         // Save initial draft right away so rendered pages persist for resume
         if (currentResumeKey) {
@@ -361,7 +363,9 @@ function UploadStudioInner() {
           const firstPg = batch[0].pageNumber;
           const lastPg = batch[batch.length - 1].pageNumber;
           setStatusMessage(
-            `Parsing pages ${firstPg}–${lastPg} of ${end} with ${activeModel}...`,
+            firstPg === lastPg
+              ? `Parsing page ${firstPg} of ${end} with ${activeModel}...`
+              : `Parsing pages ${firstPg}–${lastPg} of ${end} with ${activeModel}...`,
           );
 
           const batchResult = await parsePdfBatchWithRetry({
@@ -377,17 +381,17 @@ function UploadStudioInner() {
             answerKeyHint: keyHintText || undefined,
             onAiMeta: (m) => {
               if (m.failoversCount > 0) {
-                toast(`Powered by ${m.usedLabel}`, 'info');
+                toast(`Powered by ${m.usedLabel} (${m.modelUsed})`, 'info');
               }
             },
             onModelFallback: (failedModel, nextModel) => {
               setStatusMessage(
-                `Model ${failedModel} unavailable (404). Retrying with ${nextModel}...`,
+                `Model ${failedModel} busy/unavailable. Retrying with ${nextModel}...`,
               );
             },
             onRetryWait: (attempt, waitSec) => {
               setStatusMessage(
-                `Rate limit (429) hit on pages ${firstPg}–${lastPg}. Retrying in ${waitSec}s (attempt ${attempt})...`,
+                `AI server busy on page${firstPg === lastPg ? ` ${firstPg}` : `s ${firstPg}–${lastPg}`}. Retrying chunk in ${waitSec}s (attempt ${attempt})...`,
               );
             },
           });
@@ -404,7 +408,7 @@ function UploadStudioInner() {
             subject: effectiveSubject,
             fromPage: start,
             toPage: end,
-            batchSize: effectiveBatch,
+            batchSize: cappedBatch,
             answerKeyPaste: effectiveAnswerKey,
             completedPages: Array.from(completedSet),
             nextPage: nextPayload ? nextPayload.pageNumber : end + 1,
@@ -506,6 +510,7 @@ function UploadStudioInner() {
     } catch (err) {
       console.error(err);
       setErrorMsg(formatFriendlyAiError(err));
+      setErrorDiagnostic(extractAiErrorDiagnostic(err));
     } finally {
       setProcessing(false);
     }
@@ -930,13 +935,13 @@ function UploadStudioInner() {
                 </label>
                 <select
                   id="batch-sz"
-                  value={batchSize}
+                  value={Math.min(2, batchSize)}
                   onChange={(e) => setBatchSize(Number(e.target.value))}
                   disabled={mode === 'omr'}
                   className="w-full rounded-lg border border-line bg-canvas px-2 py-2 font-mono text-sm text-ink focus:border-accent focus:outline-none disabled:opacity-50"
                 >
+                  <option value={1}>1p</option>
                   <option value={2}>2p</option>
-                  <option value={3}>3p</option>
                 </select>
               </div>
             </div>
@@ -974,11 +979,32 @@ function UploadStudioInner() {
             ) : null}
           </div>
 
-          {/* Error banner */}
+          {/* Error banner + tiny muted diagnostic line + 1-tap Retry from failed batch */}
           {errorMsg ? (
-            <div className="flex items-start gap-2 rounded-lg border border-wrong-border bg-wrong-bg px-3.5 py-3 text-xs text-wrong-text sm:text-sm">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{errorMsg}</span>
+            <div className="space-y-2 rounded-lg border border-wrong-border bg-wrong-bg px-3.5 py-3 text-xs text-wrong-text sm:text-sm">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="font-medium">{errorMsg}</p>
+                  {errorDiagnostic ? (
+                    <p className="font-mono text-[11px] text-wrong-text/75 opacity-80">
+                      {errorDiagnostic}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+              {pendingResume && pendingResume.nextPage <= pendingResume.toPage && !processing ? (
+                <div className="flex justify-end pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => runParsing(pendingResume)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-accent-hover"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Retry from failed batch (Pg {pendingResume.nextPage})
+                  </button>
+                </div>
+              ) : null}
             </div>
           ) : null}
 

@@ -188,7 +188,9 @@ function isTransientBusyError(err: unknown): boolean {
 
 function isModelUnavailableOrNotFoundError(err: unknown): boolean {
   const status = extractHttpStatus(err);
-  if (status === 404 || status === 503) return true;
+  if (status === 404 || status === 429 || status === 503 || status === 500 || status === 502 || status === 504) {
+    return true;
+  }
   const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
   return (
     msg.includes('not found') ||
@@ -196,7 +198,10 @@ function isModelUnavailableOrNotFoundError(err: unknown): boolean {
     msg.includes('not supported') ||
     msg.includes('unavailable') ||
     msg.includes('high demand') ||
-    msg.includes('overloaded')
+    msg.includes('overloaded') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('rate limit') ||
+    msg.includes('quota')
   );
 }
 
@@ -211,6 +216,20 @@ function isRetryableFailoverError(err: unknown): boolean {
     msg.includes('api key not valid') ||
     msg.includes('invalid api key')
   );
+}
+
+/** Extracts compact diagnostic line like "Last error: 503 on gemini-3.5-flash-lite". */
+export function extractAiErrorDiagnostic(err: unknown): string {
+  if (!err || typeof err !== 'object') return '';
+  const e = err as { diagnostic?: string; lastStatus?: number | string; lastModel?: string; status?: number };
+  if (e.diagnostic) return e.diagnostic;
+  const status = e.lastStatus ?? e.status ?? extractHttpStatus(err);
+  if (status && e.lastModel) {
+    return `Last error: ${status} on ${e.lastModel}`;
+  }
+  if (status) return `Last error: HTTP ${status}`;
+  if (e.lastModel) return `Last error on ${e.lastModel}`;
+  return '';
 }
 
 /**
@@ -280,6 +299,7 @@ async function callGeminiSlot(params: {
   backoffOnBusy?: boolean;
 }): Promise<{ text: string; modelUsed: string }> {
   const ai = new GoogleGenAI({ apiKey: params.apiKey });
+  // Preferred model first, then full fallback chain
   const candidates = Array.from(
     new Set(
       [
@@ -290,47 +310,53 @@ async function callGeminiSlot(params: {
   );
 
   let lastErr: unknown;
-  const backoffDelays = params.backoffOnBusy ? [1500, 3000] : [];
+  let lastModel = candidates[0] || DEFAULT_GEMINI_MODEL;
+  let lastStatus: number | string | undefined;
 
   for (let i = 0; i < candidates.length; i++) {
     const model = candidates[i];
-    // Retry the preferred model with short backoff (1.5s, 3s) before falling back to alternate Gemini models
-    const maxTries = i === 0 ? 1 + backoffDelays.length : 1;
+    lastModel = model;
 
-    for (let t = 0; t < maxTries; t++) {
-      try {
-        const response = await withTimeout(
-          ai.models.generateContent({
-            model,
-            contents: [{ role: 'user', parts: params.parts }],
-            config: {
-              responseMimeType: 'application/json',
-              ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
-              temperature: params.temperature,
-            },
-          }),
-          params.timeoutMs,
-        );
-        return { text: response.text || '{}', modelUsed: model };
-      } catch (err) {
-        lastErr = err;
-        const status = extractHttpStatus(err);
-        if (status === 401 || status === 403) {
-          throw err;
-        }
-        if (t < maxTries - 1 && isTransientBusyError(err)) {
-          await sleepMs(backoffDelays[t]);
-          continue;
-        }
-        if (isModelUnavailableOrNotFoundError(err) && i < candidates.length - 1) {
-          // Try next fallback Gemini model (gemini-2.5-flash-lite -> gemini-2.0-flash) on same key
-          break;
-        }
-        throw err;
+    try {
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model,
+          contents: [{ role: 'user', parts: params.parts }],
+          config: {
+            responseMimeType: 'application/json',
+            ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
+            temperature: params.temperature,
+          },
+        }),
+        params.timeoutMs,
+      );
+      return { text: response.text || '{}', modelUsed: model };
+    } catch (err) {
+      const status = extractHttpStatus(err);
+      lastStatus = status ?? (String(err).toLowerCase().includes('unavailable') ? 'UNAVAILABLE' : undefined);
+      const annotated = Object.assign(
+        err instanceof Error ? err : new Error(String(err)),
+        {
+          status: status ?? (err as { status?: number })?.status,
+          lastModel,
+          lastStatus,
+          diagnostic: `Last error: ${lastStatus ?? 'ERR'} on ${lastModel}`,
+        },
+      );
+      lastErr = annotated;
+
+      // Invalid key: stop trying other models on this key, let router advance to next valid key
+      if (status === 401 || status === 403) {
+        throw annotated;
       }
+      // On 503/429/UNAVAILABLE/404, immediately try the next Gemini model in chain
+      if (isModelUnavailableOrNotFoundError(err) && i < candidates.length - 1) {
+        continue;
+      }
+      throw annotated;
     }
   }
-  throw lastErr ?? new Error('Gemini request failed');
+  throw lastErr ?? Object.assign(new Error('Gemini request failed'), { lastModel, lastStatus });
 }
 
 async function callOpenAiCompatibleSlot(params: {
@@ -529,7 +555,13 @@ export async function routeAiJson<T>(params: {
           throw jsonErr;
         }
       } catch (err) {
-        lastError = err;
+        const status = extractHttpStatus(err);
+        const prevStatus = extractHttpStatus(lastError);
+        const isBackupAuthFailure =
+          failoversCount > 0 && (status === 401 || status === 403) && Boolean(prevStatus && prevStatus !== 401 && prevStatus !== 403);
+        if (!isBackupAuthFailure) {
+          lastError = err;
+        }
         if (isRetryableFailoverError(err)) {
           markCooldown(slot);
           failoversCount += 1;
@@ -540,7 +572,7 @@ export async function routeAiJson<T>(params: {
           failoversCount += 1;
           break;
         }
-        throw err;
+        throw lastError;
       }
     }
   }
