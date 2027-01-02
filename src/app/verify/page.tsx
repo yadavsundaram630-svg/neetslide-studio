@@ -79,9 +79,29 @@ function VerifyStudioInner() {
 
   const auditResult = useMemo(() => auditQuestions(questions), [questions]);
 
+  const threeWayCounts = useMemo(() => {
+    let verified = 0;
+    let needsReview = 0;
+    for (const q of questions) {
+      if (q.verificationStatus === 'verified') verified += 1;
+      else if (q.verificationStatus === 'needs_review') needsReview += 1;
+    }
+    return { verified, needsReview };
+  }, [questions]);
+
+  const totalFlaggedCount = useMemo(
+    () =>
+      auditResult.audited.filter(
+        (a) => a.issues.length > 0 || a.question.verificationStatus === 'needs_review',
+      ).length,
+    [auditResult],
+  );
+
   const visibleList = useMemo(() => {
     if (filterMode === 'flagged') {
-      return auditResult.audited.filter((a) => a.issues.length > 0);
+      return auditResult.audited.filter(
+        (a) => a.issues.length > 0 || a.question.verificationStatus === 'needs_review',
+      );
     }
     return auditResult.audited;
   }, [auditResult, filterMode]);
@@ -294,6 +314,14 @@ function VerifyStudioInner() {
                   {auditResult.totalIssues === 1 ? '' : 's'})
                 </span>
               )}
+              {threeWayCounts.verified > 0 || threeWayCounts.needsReview > 0 ? (
+                <span className="inline-flex items-center gap-1 rounded border border-line bg-canvas px-2 py-0.5 font-mono text-[11px] font-semibold text-ink">
+                  Verified: {threeWayCounts.verified}/{questions.length} (3/3)
+                  {threeWayCounts.needsReview > 0
+                    ? ` • Needs Review: ${threeWayCounts.needsReview}`
+                    : ''}
+                </span>
+              ) : null}
               {auditResult.missingNumbers.length > 0 ? (
                 <span className="font-mono text-[11px] text-wrong-text">
                   Missing Q#: {auditResult.missingNumbers.slice(0, 8).join(', ')}
@@ -323,7 +351,7 @@ function VerifyStudioInner() {
                     : 'text-ink-secondary'
                 }`}
               >
-                Flagged ({auditResult.flaggedCount})
+                Flagged ({totalFlaggedCount})
               </button>
             </div>
             <button
@@ -341,7 +369,7 @@ function VerifyStudioInner() {
           {visibleList.map(({ question, issues }) => {
             const isSelected = question.id === activeQuestion.id;
             const hasErr = issues.some((i) => i.severity === 'error');
-            const hasWarn = issues.length > 0;
+            const hasWarn = issues.length > 0 || question.verificationStatus === 'needs_review';
             return (
               <button
                 key={question.id}
@@ -489,7 +517,7 @@ function VerifyStudioInner() {
                         updateQuestion(activeQuestion.id, {
                           answer: activeQuestion.pdfKey ?? activeQuestion.answer,
                           verificationStatus: 'verified',
-                          mismatchReason: undefined,
+                          mismatchReason: '',
                         })
                       }
                       className="rounded-md border border-pyq-border bg-surface px-2.5 py-1 font-semibold text-ink hover:bg-subtle"
@@ -502,7 +530,7 @@ function VerifyStudioInner() {
                         updateQuestion(activeQuestion.id, {
                           answer: activeQuestion.aiSuggestedKey!,
                           verificationStatus: 'verified',
-                          mismatchReason: undefined,
+                          mismatchReason: '',
                         })
                       }
                       className="rounded-md bg-accent px-2.5 py-1 font-semibold text-white hover:bg-accent-hover"
